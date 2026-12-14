@@ -240,3 +240,34 @@ export interface Config {
   scoreMin: number
   scoreMax: number
 }
+
+export interface LiveStatsRow {
+  page: number
+  song: string
+  artist: string
+  anime: string
+  kind: string
+  avg: number | null
+  div: number | null
+  std: number
+  hot: boolean
+  favCount: number
+  voters: number
+  scores: Record<string, number | undefined>
+}
+
+export interface LiveStats {
+  rev: number
+  hotLine: number
+  totalActive: number
+  votedCount: number
+  completeCount: number
+  rankedTop: LiveStatsRow[]
+  controversial: LiveStatsRow[]
+  personStats: Array<{
+    person: string
+    avgGiven: number | null
+    ratedCount: number
+    favCount: number
+  }>
+}

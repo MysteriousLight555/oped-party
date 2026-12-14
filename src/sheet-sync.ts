@@ -22,6 +22,8 @@ interface PendingItem {
   id: string
   key: string
   page: number
+  /** B站分P cid：同步分P重排页码时用来校验/重映射，避免写到另一首歌 */
+  cid?: number
   body: PatchBody
   at: number
 }
@@ -97,8 +99,15 @@ export function createSheetSaveQueue(opts: QueueOptions) {
       localStorage.setItem(
         storageKey,
         JSON.stringify({
-          v: 1,
-          ops: pending.value.map(({ id, key, page, body, at }) => ({ id, key, page, body, at }))
+          v: 2,
+          ops: pending.value.map(({ id, key, page, cid, body, at }) => ({
+            id,
+            key,
+            page,
+            cid,
+            body,
+            at
+          }))
         })
       )
     } catch {
@@ -137,20 +146,58 @@ export function createSheetSaveQueue(opts: QueueOptions) {
     pending.value = pending.value.filter(x => x.id !== id)
   }
 
-  function enqueue(page: number, body: PatchBody, revert?: () => void) {
+  function enqueue(page: number, body: PatchBody, revert?: () => void, cid?: number) {
     if (disposed || body.person === undefined || body.person === '') return
-    const key = `${body.person}:${page}:${fieldKey(body)}`
+    const fk = fieldKey(body)
+    const key = `${body.person}:${cid && cid > 0 ? `cid:${cid}` : page}:${fk}`
     // 同一格连续点：只保留最后一次，避免无意义的请求风暴
     for (const old of pending.value) {
       if (old.key === key) reverts.delete(old.id)
     }
     pending.value = pending.value.filter(x => x.key !== key)
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    pending.value.push({ id, key, page, body: { ...body }, at: Date.now() })
+    pending.value.push({ id, key, page, cid: cid || 0, body: { ...body }, at: Date.now() })
     if (revert) reverts.set(id, revert)
     persist()
     clearRetry()
     void flush()
+  }
+
+  /** 分P同步导致页码变化时，按 cid 校准待提交队列；找不到对应分P则安全丢弃并返回丢弃数 */
+  function reconcileParts(parts: Part[]): number {
+    if (!pending.value.length) return 0
+    const byCid = new Map(parts.filter(p => p.cid > 0).map(p => [p.cid, p]))
+    const byPage = new Map(parts.map(p => [p.page, p]))
+    let dropped = 0
+    let changed = false
+    const kept: PendingItem[] = []
+    for (const item of pending.value) {
+      if (item.cid && item.cid > 0) {
+        const hit = byCid.get(item.cid)
+        if (hit) {
+          if (hit.page !== item.page) {
+            item.page = hit.page
+            changed = true
+          }
+          kept.push(item)
+        } else {
+          reverts.delete(item.id)
+          dropped += 1
+          changed = true
+        }
+      } else if (byPage.has(item.page)) {
+        kept.push(item)
+      } else {
+        reverts.delete(item.id)
+        dropped += 1
+        changed = true
+      }
+    }
+    if (changed) {
+      pending.value = kept
+      persist()
+    }
+    return dropped
   }
 
   async function flush(): Promise<void> {
@@ -232,6 +279,7 @@ export function createSheetSaveQueue(opts: QueueOptions) {
     busy,
     init,
     enqueue,
+    reconcileParts,
     flush,
     dispose
   }

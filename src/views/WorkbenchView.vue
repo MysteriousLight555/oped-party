@@ -17,65 +17,31 @@
         </span>
       </div>
       <el-button @click="openInvite" title="生成这一期的参与链接和二维码">📨 邀请</el-button>
-      <el-button @click="openMembers" title="本场独立成员名单（打分表的列）">👥 成员</el-button>
-      <el-button @click="openPip" title="置顶小窗，全屏看视频时也能打分">📺 悬浮面板</el-button>
+      <el-button @click="openPip" title="置顶小窗，全屏看视频时也能打分">📺 悬浮</el-button>
       <el-button @click="openStage" title="大字只读屏，共享到腾讯会议让大家实时看到进度">🖥 大屏</el-button>
-      <el-button
-        @click="ncmBatch"
-        :loading="ncmBatching"
-        :title="`把未关联网易云的分P批量匹配（剩余 ${ncmUnmatchedCount} 首）`"
-      >
-        🎵 匹配网易云<template v-if="ncmUnmatchedCount">（{{ ncmUnmatchedCount }}）</template>
-      </el-button>
-      <el-button
-        @click="ncmHeartFav"
-        :loading="ncmHearting"
-        title="把全场★收藏且已匹配网易云的歌加红心（网易云「喜欢的音乐」）"
-      >
-        ❤ 同步红心
-      </el-button>
-      <el-button
-        @click="ncmSyncFav"
-        :loading="ncmSyncing"
-        title="把全场★收藏且已匹配网易云的歌批量加入目标歌单（设置页配置歌单 ID）"
-      >
-        ★ 同步到歌单
-      </el-button>
-      <el-button
-        @click="ncmUndo"
-        :loading="ncmUndoing"
-        title="取消本期已同步的红心，并把本期★收藏移出目标歌单"
-      >
-        ↩ 撤销同步
-      </el-button>
+      <el-button @click="openLiveStats" title="查看当前已评曲目的实时 Top 榜与争议焦点">📊 实时榜</el-button>
+      <el-dropdown trigger="click">
+        <el-button :loading="ncmBatching || ncmHearting || ncmSyncing || ncmUndoing">
+          🎵 网易云<template v-if="ncmUnmatchedCount">（{{ ncmUnmatchedCount }}）</template> ▾
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item :disabled="ncmBatching" @click="ncmBatch">
+              🎵 批量匹配未关联分P{{ ncmUnmatchedCount ? `（剩 ${ncmUnmatchedCount} 首）` : '' }}
+            </el-dropdown-item>
+            <el-dropdown-item divided :disabled="ncmHearting" @click="ncmHeartFav">
+              ❤ 同步★收藏到红心
+            </el-dropdown-item>
+            <el-dropdown-item :disabled="ncmSyncing" @click="ncmSyncFav">
+              ★ 同步★收藏到目标歌单
+            </el-dropdown-item>
+            <el-dropdown-item divided :disabled="ncmUndoing" @click="ncmUndo">
+              ↩ 撤销本期同步
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
       <el-button @click="jumpNextPending">下一个待评 →</el-button>
-      <el-button
-        @click="router.push(`/session/${sessionId}/settings`)"
-        title="本期的参与人 / 维度权重 / 标签 / 分值范围（快照，与全局解耦）"
-      >
-        ⚙ 本期设置
-      </el-button>
-      <el-button
-        v-if="session.bvid"
-        :loading="syncPartsLoading"
-        title="持续更新的合集每周会加新分P：重新拉取列表增量合并，已打的分原样保留"
-        @click="syncParts"
-      >
-        🔄 同步分P
-      </el-button>
-      <el-tooltip
-        content="分P标题解析不理想时，把标题列表发给大模型批量补全（只补空字段，不覆盖已解析和人工修正的内容；需在设置页配 Key）"
-        placement="bottom"
-      >
-        <el-button :loading="aiParseLoading" @click="aiParse">🤖 AI 识别标题</el-button>
-      </el-tooltip>
-      <el-button
-        type="warning"
-        plain
-        :loading="aiLoading"
-        title="把本场聚合数据发给大模型，生成锐评与每人口味画像（按需触发）"
-        @click="openAi"
-      >✨ AI 锐评</el-button>
       <el-dropdown trigger="click">
         <el-button>报告 ↓</el-button>
         <template #dropdown>
@@ -104,6 +70,29 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+      <el-dropdown trigger="click">
+        <el-button :loading="syncPartsLoading || aiParseLoading || aiLoading">更多 ▾</el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item @click="openMembers">👥 本场成员（{{ members.length }}）</el-dropdown-item>
+            <el-dropdown-item @click="router.push(`/session/${sessionId}/settings`)">
+              ⚙ 本期设置
+            </el-dropdown-item>
+            <el-dropdown-item
+              v-if="session.bvid"
+              divided
+              :disabled="syncPartsLoading"
+              @click="syncParts"
+            >
+              🔄 同步分P（拉取更新）
+            </el-dropdown-item>
+            <el-dropdown-item divided :disabled="aiParseLoading" @click="aiParse">
+              🤖 AI 识别标题{{ weakParsedCount ? `（${weakParsedCount} 首待补）` : '' }}
+            </el-dropdown-item>
+            <el-dropdown-item :disabled="aiLoading" @click="openAi">✨ AI 锐评</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <el-alert
@@ -116,7 +105,12 @@
       <template #title>
         有 {{ weakParsedCount }} 首标题没解析完整（类型 / 番剧 / 曲名有空缺）
       </template>
-      建议点「🤖 AI 识别标题」批量补全（只补空缺，不覆盖已解析和人工修正的内容），或逐首「修正信息」。
+      <div class="weak-row">
+        <span>只补空缺，不覆盖已解析和人工修正的内容，也可逐首「修正信息」。</span>
+        <el-button size="small" type="warning" plain :loading="aiParseLoading" @click="aiParse">
+          🤖 AI 识别补全
+        </el-button>
+      </div>
     </el-alert>
 
     <el-alert v-if="members.length === 0" type="warning" show-icon :closable="false" class="mb12">
@@ -141,10 +135,22 @@
     <div class="wb-body" :class="{ noperson: members.length === 0 }">
       <aside class="plist">
         <el-input v-model="filterText" placeholder="搜索曲名 / 歌手 / 番剧" clearable size="small" />
-        <el-scrollbar class="plist-scroll">
+        <div class="pfilters">
+          <button
+            v-for="f in listFilterTabs"
+            :key="f.key"
+            class="pfchip"
+            :class="{ on: listFilter === f.key }"
+            @click="listFilter = f.key"
+          >
+            {{ f.label }}<span class="pfcnt">{{ f.count }}</span>
+          </button>
+        </div>
+        <el-scrollbar ref="plistScrollRef" class="plist-scroll">
           <div
             v-for="item in filteredParts"
             :key="item.part.page"
+            :data-idx="item.index"
             class="pitem"
             :class="[statusOf(item.part), { active: item.index === currentIndex }]"
             @click="setIndex(item.index)"
@@ -190,41 +196,60 @@
             </div>
           </div>
           <div class="sh-actions">
+            <el-button size="small" :disabled="!session.bvid" @click="openBili" title="在同一 B 站标签页打开当前分 P">
+              B站 ↗
+            </el-button>
             <el-button size="small" @click="openEdit">修正信息</el-button>
-            <el-button size="small" :disabled="!session.bvid" @click="openBili">B站 ↗</el-button>
             <el-button
+              v-if="!part.ncm"
               size="small"
               :loading="ncmMatching"
               @click="ncmMatch"
-              :title="part.ncm ? `已匹配：${part.ncm.name}` : '搜索网易云曲库并关联'"
+              title="搜索网易云曲库并关联"
             >
-              {{ part.ncm ? '🎵 已关联' : '🎵 关联网易云' }}
+              🎵 关联网易云
             </el-button>
-            <el-button
-              v-if="part.ncm?.id"
-              size="small"
-              type="success"
-              plain
-              @click="ncmOpenPage"
-              title="在网易云音乐网页版打开"
-              >试听 ↗</el-button
-            >
-            <el-button
-              v-if="part.ncm?.id && ncmStatus?.mpv"
-              size="small"
-              type="success"
-              plain
-              :loading="ncmPlaying"
-              @click="ncmPlay"
-              title="用本机播放器（mpv，需 ncm-cli 登录）播放这首歌"
-              >▶ 本机</el-button
-            >
-            <el-button v-if="part.ncm" size="small" @click="openVer" title="自动匹配可能选错版本，从候选里换一个">🔀 换版本</el-button>
-            <el-button v-if="part.ncm" size="small" @click="openLyric" title="网易云歌词（含翻译），看过即缓存，报告可附歌词本">📄 歌词</el-button>
+            <el-dropdown v-else trigger="click">
+              <el-button size="small" type="success" plain :loading="ncmMatching || ncmPlaying">
+                🎵 已关联 ▾
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="part.ncm?.id" @click="ncmOpenPage">试听 ↗（网易云网页）</el-dropdown-item>
+                  <el-dropdown-item v-if="part.ncm?.id && ncmStatus?.mpv" @click="ncmPlay">
+                    ▶ 本机播放（mpv）
+                  </el-dropdown-item>
+                  <el-dropdown-item divided @click="openVer">🔀 换版本</el-dropdown-item>
+                  <el-dropdown-item @click="openLyric">📄 查看歌词</el-dropdown-item>
+                  <el-dropdown-item divided @click="ncmMatch">🔄 重新匹配</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button size="small" @click="toggleSkip">
               {{ part.skipped ? '取消跳过' : '跳过' }}
             </el-button>
           </div>
+        </div>
+
+        <div v-if="session.stage?.blind" class="blindbar">
+          <span class="bb-state">
+            <template v-if="!session.stage.revealed">
+              🔒 独立评分中 · 本曲已交 {{ currentSubmitted }}/{{ members.length }}
+            </template>
+            <template v-else> ✅ 独立评分 · 本曲已揭晓 </template>
+          </span>
+          <el-button
+            v-if="!session.stage.revealed"
+            size="small"
+            type="warning"
+            @click="revealStage"
+          >
+            揭晓分数
+          </el-button>
+          <label class="bb-mask" title="开启后对未揭晓的当前曲遮罩已交分值，避免两人异地主持时被提前剧透">
+            <input v-model="blindMask" type="checkbox" />
+            防剧透遮罩
+          </label>
         </div>
 
         <el-alert v-if="part.skipped" type="info" :closable="false" class="mb12">
@@ -269,7 +294,17 @@
               <tr v-for="pn in members" :key="pn">
                 <td class="pname">{{ pn }}</td>
                 <td>
-                  <div class="totwrap">
+                  <div v-if="isMasked(pn)" class="masked-cell">
+                    <span class="masked-badge">✓ 已交</span>
+                    <button
+                      class="masked-peek"
+                      title="临时查看此人分数"
+                      @click="peekedPersons[pn] = true"
+                    >
+                      👁
+                    </button>
+                  </div>
+                  <div v-else class="totwrap">
                     <input
                       class="sin total"
                       :value="part.scores[pn] ?? ''"
@@ -398,14 +433,23 @@
 
         <div class="navrow">
           <el-button @click="prev" :disabled="currentIndex === 0">← 上一首</el-button>
-          <el-button
-            :type="isStageCurrent ? 'success' : 'default'"
-            @click="publishCurrent"
-            :title="isStageCurrent ? '大屏和手机都停在这首' : '把这首设为现场当前曲，手机自动定位、大屏同步'"
-          >
-            {{ isStageCurrent ? '■ 取消投影' : '📣 投影这首' }}
-          </el-button>
-          <span class="pos">P{{ part.page }} / {{ session.parts.length }}</span>
+          <div class="nav-mid">
+            <el-button
+              :type="isStageCurrent ? 'success' : 'default'"
+              @click="publishCurrent"
+              :title="isStageCurrent ? '大屏和手机都停在这首' : '把这首设为现场当前曲，手机自动定位、大屏同步'"
+            >
+              {{ isStageCurrent ? '■ 取消投影' : '📣 投影这首' }}
+            </el-button>
+            <label
+              class="autostage-chk"
+              title="开启后，点上一首/下一首/回车/快捷键切歌时自动投影到大屏和手机（点左侧列表复听不触发）"
+            >
+              <input v-model="autoStage" type="checkbox" />
+              步进自动投影
+            </label>
+            <span class="pos">P{{ part.page }} / {{ session.parts.length }}</span>
+          </div>
           <el-button type="primary" @click="next">下一首 →</el-button>
         </div>
       </section>
@@ -531,6 +575,93 @@
       </template>
     </el-dialog>
 
+    <el-drawer v-model="liveStatsOpen" size="460px">
+      <template #header>
+        <b>📊 本场实时榜单</b>
+        <span class="lyric-head-sub">与报告同源 · 点击曲目可直接跳转</span>
+      </template>
+      <div v-if="liveStatsLoading" class="lyric-loading">统计加载中…</div>
+      <template v-else-if="liveStats">
+        <el-alert
+          v-if="session.stage?.blind && !session.stage?.revealed"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="mb12"
+          title="当前处于独立评分未揭晓状态，榜单含已提交分数，注意避免剧透。"
+        />
+        <div class="ls-summary">
+          <span>已评齐 <b>{{ liveStats.completeCount }}</b>/{{ liveStats.totalActive }}</span>
+          <span>有分 <b>{{ liveStats.votedCount }}</b> 首</span>
+          <span>争议线 <b>{{ liveStats.hotLine }}</b></span>
+        </div>
+
+        <div v-if="liveStats.personStats.length" class="ls-block">
+          <h4>👥 成员出手概况</h4>
+          <div class="ls-persons">
+            <div v-for="ps in liveStats.personStats" :key="ps.person" class="ls-pchip">
+              <b>{{ ps.person }}</b>
+              <span>均 {{ ps.avgGiven ?? '—' }}</span>
+              <span>评 {{ ps.ratedCount }}</span>
+              <span v-if="ps.favCount">★{{ ps.favCount }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ls-block">
+          <h4>🏆 当前 Top {{ liveStats.rankedTop.length }}</h4>
+          <div v-if="!liveStats.rankedTop.length" class="lyric-empty">还没有评分曲目</div>
+          <div
+            v-for="(row, idx) in liveStats.rankedTop"
+            :key="row.page"
+            class="ls-row"
+            @click="jumpToPage(row.page)"
+          >
+            <span class="ls-rank" :class="{ top3: idx < 3 }">{{ idx + 1 }}</span>
+            <div class="ls-info">
+              <div class="ls-song">
+                P{{ row.page }} 「{{ row.song }}」
+                <span v-if="row.hot" class="ls-fire">🔥</span>
+              </div>
+              <div class="ls-sub">{{ [row.artist, row.anime].filter(Boolean).join(' · ') }}</div>
+            </div>
+            <div class="ls-right">
+              <b class="ls-avg">{{ row.avg }}</b>
+              <span v-if="row.div != null" class="dvg" :class="row.div >= 0 ? 'pos' : 'neg'">
+                Δ{{ fmtDvg(row.div) }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="liveStats.controversial.length" class="ls-block">
+          <h4>🔥 争议焦点 Top {{ liveStats.controversial.length }}</h4>
+          <div
+            v-for="row in liveStats.controversial"
+            :key="`hot-${row.page}`"
+            class="ls-row"
+            @click="jumpToPage(row.page)"
+          >
+            <span class="ls-rank fire">σ{{ row.std }}</span>
+            <div class="ls-info">
+              <div class="ls-song">P{{ row.page }} 「{{ row.song }}」</div>
+              <div class="ls-sub">
+                {{
+                  Object.entries(row.scores)
+                    .filter(([, v]) => typeof v === 'number')
+                    .map(([k, v]) => `${k} ${v}`)
+                    .join(' / ')
+                }}
+              </div>
+            </div>
+            <div class="ls-right">
+              <b class="ls-avg">{{ row.avg }}</b>
+            </div>
+          </div>
+        </div>
+      </template>
+    </el-drawer>
+
     <InviteDialog
       v-model="inviteOpen"
       :session="session"
@@ -543,7 +674,10 @@
         <div class="ph-song">
           <span v-if="part.parsed.kind" class="ph-kind">{{ part.parsed.kind }}</span>
           <span class="ph-title">「{{ part.parsed.song || part.title }}」</span>
-          <span class="ph-meta">{{ part.parsed.artist }} · 《{{ part.parsed.anime || '？' }}》</span>
+          <span class="ph-meta">
+            {{ part.parsed.artist }} · 《{{ part.parsed.anime || '？' }}》
+            <template v-if="liveAvg != null"> · 均 <b class="ph-avg">{{ liveAvg }}</b></template>
+          </span>
         </div>
         <div class="ph-rows">
           <div v-if="dims.length" class="ph-row ph-head">
@@ -592,9 +726,10 @@
           </div>
         </div>
         <div class="ph-foot">
+          <button class="ph-btn" :disabled="currentIndex === 0" @click="pipPrev">← 上一首</button>
           <button class="ph-btn" @click="pipSkipNext">跳过 ↓</button>
-          <button class="ph-btn primary" @click="next">下一首 →</button>
-          <span class="ph-pos">{{ votedCount }}/{{ totalActive }}</span>
+          <button class="ph-btn primary" @click="pipNext">下一首 →</button>
+          <span class="ph-pos">P{{ part.page }}/{{ session.parts.length }}</span>
         </div>
         <p class="ph-hint">
           回车跳下一格（总分→维度→下一人）· 维度是参考坐标，可留空 · 打分即时同步
@@ -611,8 +746,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, download, ApiError } from '../api'
 import InviteDialog from '../components/InviteDialog.vue'
 import { applySessionOps, cloneData, diffSession, sessionSnapshotsEqual } from '../session-sync'
+import { subscribeSession } from '../session-events'
 import { sessionConfig } from '../sessionConfig'
-import type { Config, NcmSong, Part, Session, StageState } from '../types'
+import type { Config, LiveStats, NcmSong, Part, Session, StageState } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -626,9 +762,39 @@ const cfg = computed<Config | null>(() =>
 )
 const currentIndex = ref(0)
 const filterText = ref('')
+const listFilter = ref<'all' | 'todo' | 'op' | 'ed' | 'fav'>('all')
+const plistScrollRef = ref<{ $el?: HTMLElement } | null>(null)
 const matrixRef = ref<HTMLElement | null>(null)
 const editDlg = ref(false)
 const editForm = ref({ kind: '', song: '', artist: '', anime: '' })
+const autoStage = ref(
+  (() => {
+    try {
+      return localStorage.getItem('oped-auto-stage') === '1'
+    } catch {
+      return false
+    }
+  })()
+)
+watch(autoStage, v => {
+  try {
+    localStorage.setItem('oped-auto-stage', v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+})
+const blindMask = ref(false)
+const peekedPersons = ref<Record<string, boolean>>({})
+watch(currentIndex, () => {
+  peekedPersons.value = {}
+  void scrollActiveListItem()
+})
+watch(
+  () => session.value?.stage?.revealed,
+  rev => {
+    if (rev) peekedPersons.value = {}
+  }
+)
 
 const saveStatus = ref<'saved' | 'saving' | 'error' | 'idle'>('idle')
 const savedAt = ref('')
@@ -646,6 +812,9 @@ let baseRev = 0
 let ready = false
 let saveTimer: number | undefined
 let saving: Promise<boolean> | null = null
+let needsRefresh = false
+let autoStageTimer: number | undefined
+let eventSub: { dispose: () => void } | null = null
 
 const locked = computed(() => Boolean(session.value?.done))
 const members = computed(() => session.value?.members || [])
@@ -728,19 +897,61 @@ const tagOptions = computed(() => {
   const set = new Set([...(cfg.value?.tags || []), ...(part.value?.tags || [])])
   return [...set]
 })
+const listFilterTabs = computed(() => {
+  const parts = session.value?.parts || []
+  const isOp = (p: Part) => /(?:^|\s|先行|正式|特殊)OP\d*$/i.test(p.parsed?.kind || '') || /OP/i.test(p.parsed?.kind || '')
+  const isEd = (p: Part) => /ED/i.test(p.parsed?.kind || '')
+  return [
+    { key: 'all' as const, label: '全部', count: parts.length },
+    {
+      key: 'todo' as const,
+      label: '未评齐',
+      count: parts.filter(p => !p.skipped && statusOf(p) !== 'done').length
+    },
+    { key: 'op' as const, label: 'OP', count: parts.filter(p => !p.skipped && isOp(p)).length },
+    { key: 'ed' as const, label: 'ED', count: parts.filter(p => !p.skipped && isEd(p)).length },
+    {
+      key: 'fav' as const,
+      label: '★',
+      count: parts.filter(p => !p.skipped && (p.favorites?.length || 0) > 0).length
+    }
+  ]
+})
+
 const filteredParts = computed(() => {
   const parts = session.value?.parts || []
   const kw = filterText.value.trim().toLowerCase()
   const list = parts.map((p, index) => ({ part: p, index }))
-  if (!kw) return list
   return list.filter(({ part: p }) => {
+    if (listFilter.value === 'todo' && (p.skipped || statusOf(p) === 'done')) return false
+    if (listFilter.value === 'op' && (p.skipped || !/OP/i.test(p.parsed?.kind || ''))) return false
+    if (listFilter.value === 'ed' && (p.skipped || !/ED/i.test(p.parsed?.kind || ''))) return false
+    if (listFilter.value === 'fav' && (p.skipped || !(p.favorites?.length > 0))) return false
+    if (!kw) return true
     const pr = p.parsed || { kind: '', anime: '', song: '', artist: '' }
-    return [p.title, pr.song, pr.artist, pr.anime]
-      .join(' ')
-      .toLowerCase()
-      .includes(kw)
+    return [p.title, pr.song, pr.artist, pr.anime].join(' ').toLowerCase().includes(kw)
   })
 })
+
+const currentSubmitted = computed(() => {
+  const p = part.value
+  if (!p) return 0
+  return members.value.filter(m => typeof p.scores?.[m] === 'number').length
+})
+
+function isMasked(pn: string): boolean {
+  if (!blindMask.value) return false
+  if (!session.value?.stage?.blind || session.value?.stage?.revealed) return false
+  if (!part.value || part.value.page !== stagePage.value) return false
+  if (peekedPersons.value[pn]) return false
+  return typeof part.value.scores?.[pn] === 'number'
+}
+
+async function scrollActiveListItem() {
+  await nextTick()
+  const el = plistScrollRef.value?.$el?.querySelector<HTMLElement>(`.pitem[data-idx="${currentIndex.value}"]`)
+  el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
 
 function hasScore(p: Part) {
   return Object.values(p.scores || {}).some(v => typeof v === 'number')
@@ -868,6 +1079,10 @@ async function doSave(): Promise<boolean> {
     window.clearTimeout(saveTimer)
     return doSave()
   }
+  if (saved && needsRefresh) {
+    needsRefresh = false
+    void refreshSilently()
+  }
   return saved
 }
 
@@ -946,7 +1161,10 @@ onBeforeUnmount(() => {
     pipHostRef.value.classList.remove('in-pip')
   }
   document.removeEventListener('keydown', globalKey)
-  window.removeEventListener('focus', refreshSilently)
+  document.removeEventListener('focusout', onFocusOut)
+  window.removeEventListener('focus', onWindowFocus)
+  eventSub?.dispose()
+  window.clearTimeout(autoStageTimer)
   window.clearInterval(pollTimer)
   window.clearInterval(lyricPollTimer)
 })
@@ -996,6 +1214,25 @@ function toggleSkip() {
 }
 
 // ---------- 导航 ----------
+function scheduleAutoStage() {
+  if (!autoStage.value || !part.value || part.value.skipped) return
+  const targetPage = part.value.page
+  if (stagePage.value === targetPage) return
+  window.clearTimeout(autoStageTimer)
+  autoStageTimer = window.setTimeout(async () => {
+    if (!session.value || !autoStage.value) return
+    if (part.value?.page !== targetPage || part.value.skipped) return
+    try {
+      const r = await api.setStage(sessionId, { currentPage: targetPage })
+      if (session.value) session.value.stage = r.stage
+      if (base) base.rev = r.rev
+      baseRev = r.rev
+    } catch {
+      /* 静默失败：不打断切歌 */
+    }
+  }, 250)
+}
+
 function setIndex(i: number) {
   currentIndex.value = i
   focusFirst()
@@ -1004,12 +1241,14 @@ function prev() {
   if (currentIndex.value > 0) {
     currentIndex.value--
     focusFirst()
+    scheduleAutoStage()
   }
 }
 function next() {
   if (session.value && currentIndex.value < session.value.parts.length - 1) {
     currentIndex.value++
     focusFirst()
+    scheduleAutoStage()
   }
 }
 async function focusFirst() {
@@ -1117,6 +1356,47 @@ function onInviteChanged(patch: { pin?: string; stage?: StageState }) {
   if (!session.value) return
   if (patch.pin !== undefined) session.value.pin = patch.pin
   if (patch.stage) session.value.stage = patch.stage
+}
+
+async function revealStage() {
+  if (!session.value) return
+  try {
+    const r = await api.setStage(sessionId, { revealed: true })
+    session.value.stage = r.stage
+    if (base) base.rev = r.rev
+    baseRev = r.rev
+    peekedPersons.value = {}
+    ElMessage.success('已揭晓，大屏现在显示所有人的分数')
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
+// ---------- 实时榜单抽屉（复用后端 sessionStats） ----------
+const liveStatsOpen = ref(false)
+const liveStatsLoading = ref(false)
+const liveStats = ref<LiveStats | null>(null)
+
+async function openLiveStats() {
+  liveStatsOpen.value = true
+  liveStatsLoading.value = true
+  try {
+    await doSave()
+    liveStats.value = await api.getSessionStats(sessionId)
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    liveStatsLoading.value = false
+  }
+}
+
+function jumpToPage(page: number) {
+  if (!session.value) return
+  const idx = session.value.parts.findIndex(p => p.page === page)
+  if (idx >= 0) {
+    setIndex(idx)
+    liveStatsOpen.value = false
+  }
 }
 
 async function publishCurrent() {
@@ -1344,9 +1624,27 @@ function pipEnter(e: KeyboardEvent) {
   }
 }
 
+function pipPrev() {
+  prev()
+  nextTick(() => {
+    const el = pipHostRef.value?.querySelector<HTMLInputElement>('.ph-in')
+    el?.focus()
+    el?.select()
+  })
+}
+
+function pipNext() {
+  next()
+  nextTick(() => {
+    const el = pipHostRef.value?.querySelector<HTMLInputElement>('.ph-in')
+    el?.focus()
+    el?.select()
+  })
+}
+
 function pipSkipNext() {
   toggleSkip()
-  next()
+  pipNext()
 }
 
 function copyStylesTo(pip: Window) {
@@ -1377,7 +1675,7 @@ async function openPip() {
       documentPictureInPicture?: { requestWindow: (o: object) => Promise<Window> }
     }
   ).documentPictureInPicture
-  const popupUrl = `${location.origin}${location.pathname}#/pip/${sessionId}`
+  const popupUrl = `${location.origin}${location.pathname}#/session/${sessionId}/pip`
   if (!dpip?.requestWindow) {
     // 浏览器不支持 Document PiP：退化为普通小窗（不置顶但能用）
     window.open(popupUrl, 'oped-pip', 'width=380,height=430')
@@ -1413,37 +1711,72 @@ async function openPip() {
   }
 }
 
-// ---------- 远程写入同步（朋友交分 / 悬浮面板改分，这里跟上） ----------
-async function refreshSilently() {
-  if (!session.value || !cfg.value) return
-  if (saveStatus.value === 'saving') return
+// ---------- 远程写入同步（SSE 为主 + 25s 兜底轮询，保存/聚焦时置 needsRefresh 延后消费） ----------
+function isInputFocused(): boolean {
   const ae = document.activeElement
-  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return
-  // 悬浮窗里正在输入时也别刷（焦点在 PiP 文档里，主文档 activeElement 看不到）
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return true
   const pipDoc = pipWin && !pipWin.closed ? pipWin.document : null
   const pae = pipDoc?.activeElement
-  if (pae && (pae.tagName === 'INPUT' || pae.tagName === 'TEXTAREA')) return
+  return Boolean(pae && (pae.tagName === 'INPUT' || pae.tagName === 'TEXTAREA'))
+}
+
+function samePartStructure(a: Part[], b: Part[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].page !== b[i].page || (a[i].cid || 0) !== (b[i].cid || 0)) return false
+  }
+  return true
+}
+
+async function refreshSilently(opts: { forceParts?: boolean } = {}) {
+  if (!session.value || !cfg.value) return
+  if (saveStatus.value === 'saving' || saving) {
+    needsRefresh = true
+    return
+  }
+  if (!opts.forceParts && isInputFocused()) {
+    needsRefresh = true
+    return
+  }
   try {
     const s = await api.getSession(sessionId)
-    // await 期间用户可能已开始编辑：二次校验
-    if ((saveStatus.value as string) === 'saving') return
-    const ae2 = document.activeElement
-    if (ae2 && (ae2.tagName === 'INPUT' || ae2.tagName === 'TEXTAREA')) return
-    if (s.parts.length !== session.value.parts.length) return
+    // await 期间用户可能已开始编辑：二次校验，避免覆盖或打断输入
+    if ((saveStatus.value as string) === 'saving' || saving || (!opts.forceParts && isInputFocused())) {
+      needsRefresh = true
+      return
+    }
     // 迟到的旧响应不要盖掉刚保存的新版本
     if (Number(s.rev || 0) < baseRev) return
 
-    // 把本地还没提交成功的改动叠到服务器快照上，刷新不丢正在编辑的内容
     const pending = base ? diffSession(base, session.value) : []
+    const structureChanged = !samePartStructure(session.value.parts, s.parts)
+    // 分P列表结构变化（如 sync-parts 新增/重排）：严格要求本地无未提交 diff 才替换，避免按 page 寻址的 pending 错位
+    if (structureChanged && pending.length > 0) {
+      needsRefresh = true
+      return
+    }
+
+    const curPart = session.value.parts[currentIndex.value]
+    const curCid = curPart?.cid || 0
+    const curPage = curPart?.page ?? 0
+
     const remote = cloneData(s)
+    const nextCfg = sessionConfig(remote, globalCfg.value!)
+    normalize(remote, nextCfg)
     base = cloneData(remote)
     baseRev = Number(s.rev) || 0
-    normalize(remote, cfg.value)
     if (pending.length) applySessionOps(remote, pending)
 
     ready = false
     session.value = remote
-    currentIndex.value = Math.min(currentIndex.value, remote.parts.length - 1)
+    if (structureChanged && remote.parts.length) {
+      const relocated =
+        (curCid > 0 ? remote.parts.findIndex(p => p.cid === curCid) : -1)
+      const byPage = relocated >= 0 ? relocated : remote.parts.findIndex(p => p.page === curPage)
+      currentIndex.value = byPage >= 0 ? byPage : Math.min(currentIndex.value, remote.parts.length - 1)
+    } else {
+      currentIndex.value = Math.min(currentIndex.value, Math.max(0, remote.parts.length - 1))
+    }
     await nextTick()
     ready = true
     if (pending.length && saveStatus.value !== 'error') scheduleSave()
@@ -1451,12 +1784,46 @@ async function refreshSilently() {
     /* 忽略瞬时错误 */
   }
 }
+
+function onWindowFocus() {
+  void refreshSilently()
+}
+
+function onFocusOut() {
+  if (!needsRefresh) return
+  window.setTimeout(() => {
+    if (needsRefresh && !isInputFocused() && saveStatus.value !== 'saving' && !saving) {
+      needsRefresh = false
+      void refreshSilently()
+    }
+  }, 120)
+}
+
 let pollTimer: number | undefined
 onMounted(() => {
-  window.addEventListener('focus', refreshSilently)
+  window.addEventListener('focus', onWindowFocus)
+  document.addEventListener('focusout', onFocusOut)
+  eventSub = subscribeSession({
+    sessionId,
+    onUpdate: payload => {
+      if (payload.rev <= baseRev) return
+      // 即便正在输入，也先通过 ready 闸门无干扰同步 stage/done 元信息，完整数据待失焦或保存后拉取
+      if ((saveStatus.value === 'saving' || saving || isInputFocused()) && session.value && payload.stage) {
+        ready = false
+        session.value.stage = { ...payload.stage }
+        session.value.done = payload.done
+        void nextTick().then(() => {
+          ready = true
+        })
+        needsRefresh = true
+        return
+      }
+      void refreshSilently()
+    }
+  })
   pollTimer = window.setInterval(() => {
-    if (!document.hidden) refreshSilently()
-  }, 5000)
+    if (!document.hidden) void refreshSilently()
+  }, 25000)
 })
 
 // ---------- AI 标题识别（正则解析的兜底，只补空/弱字段） ----------
@@ -1494,7 +1861,7 @@ async function syncParts() {
   syncPartsLoading.value = true
   try {
     const r = await api.syncParts(sessionId)
-    await refreshSilently()
+    await refreshSilently({ forceParts: true })
     if (r.added === 0 && r.updated === 0 && r.removed === 0) {
       ElMessage.success('分P列表已是最新，没有变化')
     } else {
@@ -1566,10 +1933,11 @@ async function copyAi() {
 // ---------- 其他 ----------
 function openBili() {
   if (session.value?.bvid && part.value) {
-    window.open(
+    const win = window.open(
       `https://www.bilibili.com/video/${session.value.bvid}/?p=${part.value.page}`,
-      '_blank'
+      'oped-bili-player'
     )
+    win?.focus()
   }
 }
 
@@ -2412,5 +2780,211 @@ function fmtDur(sec: number) {
   margin-top: 10px;
   color: #9499a0;
   font-size: 12px;
+}
+.weak-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pfilters {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.pfchip {
+  border: 1px solid #e6e8ec;
+  background: #fafbfc;
+  color: #61666d;
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pfchip .pfcnt {
+  margin-left: 3px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.pfchip.on {
+  background: #fff0f4;
+  border-color: #ffd6e2;
+  color: #fb7299;
+  font-weight: 600;
+}
+.blindbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: #fff7f0;
+  border: 1px solid #ffe2c8;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #7a5a32;
+}
+.bb-state {
+  font-weight: 600;
+}
+.bb-mask {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #61666d;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.masked-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.masked-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 92px;
+  height: 34px;
+  border-radius: 8px;
+  background: #fff5f8;
+  border: 1px dashed #ffd6e2;
+  color: #c23966;
+  font-size: 13px;
+  font-weight: 600;
+}
+.masked-peek {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 15px;
+  opacity: 0.65;
+  padding: 2px 4px;
+}
+.masked-peek:hover {
+  opacity: 1;
+}
+.nav-mid {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.autostage-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: #61666d;
+  cursor: pointer;
+  user-select: none;
+}
+.ph-avg {
+  color: #fb7299;
+}
+.ls-summary {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #f7f8fa;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #61666d;
+  margin-bottom: 14px;
+}
+.ls-summary b {
+  color: #fb7299;
+}
+.ls-block {
+  margin-bottom: 16px;
+}
+.ls-block h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #18191c;
+}
+.ls-persons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ls-pchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: #fafbfc;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #61666d;
+}
+.ls-pchip b {
+  color: #18191c;
+}
+.ls-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  border-bottom: 1px solid #f2f3f5;
+}
+.ls-row:hover {
+  background: #fff4f8;
+}
+.ls-rank {
+  width: 34px;
+  text-align: center;
+  font-weight: 700;
+  color: #9499a0;
+  font-size: 13px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.ls-rank.top3 {
+  color: #fb7299;
+}
+.ls-rank.fire {
+  color: #e25822;
+  font-size: 12px;
+}
+.ls-info {
+  flex: 1;
+  min-width: 0;
+}
+.ls-song {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ls-sub {
+  font-size: 12px;
+  color: #9499a0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ls-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ls-avg {
+  color: #fb7299;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.ls-fire {
+  margin-left: 4px;
 }
 </style>

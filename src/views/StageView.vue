@@ -75,6 +75,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { subscribeSession } from '../session-events'
 import type { Config, Part, Session } from '../types'
 
 const route = useRoute()
@@ -85,6 +86,15 @@ const cfg = ref<Config | null>(null)
 const fs = ref(false)
 
 let timer: number | undefined
+let refreshTimer: number | undefined
+let sub: { dispose: () => void } | null = null
+
+function scheduleRefresh(delay = 150) {
+  window.clearTimeout(refreshTimer)
+  refreshTimer = window.setTimeout(() => {
+    void refresh()
+  }, delay)
+}
 
 onMounted(async () => {
   try {
@@ -94,17 +104,28 @@ onMounted(async () => {
   } catch {
     /* 期次可能已删除 */
   }
-  timer = window.setInterval(refresh, 3000)
+  sub = subscribeSession({
+    sessionId,
+    onUpdate: payload => {
+      if (payload.rev > Number(session.value?.rev || 0)) scheduleRefresh(120)
+    }
+  })
+  // SSE 为主，25s 轮询兜底
+  timer = window.setInterval(refresh, 25000)
 })
 
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => {
+  sub?.dispose()
+  window.clearInterval(timer)
+  window.clearTimeout(refreshTimer)
+})
 
 async function refresh() {
   if (document.hidden) return
   try {
     const s = await api.getSession(sessionId)
     if (Number(s.rev || 0) < Number(session.value?.rev || 0)) return
-    if (s.parts.length === session.value?.parts.length || !session.value) session.value = s
+    session.value = s
   } catch {
     /* 断网保持旧画面 */
   }

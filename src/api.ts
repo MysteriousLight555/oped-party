@@ -6,6 +6,7 @@ import type {
   JoinInfo,
   JoinResult,
   JoinSummary,
+  LiveStats,
   NcmLibStatus,
   NcmSong,
   PatchResult,
@@ -85,6 +86,7 @@ export const api = {
     req<Session>('/sessions', { method: 'POST', body: JSON.stringify(payload) }),
   listSessions: () => req<SessionMeta[]>('/sessions'),
   getSession: (id: string) => req<Session>(`/sessions/${id}`),
+  getSessionStats: (id: string) => req<LiveStats>(`/sessions/${id}/stats`),
   /** 期名 / 本场成员 / 房间口令 / 本期设置快照（只改元信息与配置，不碰分数） */
   updateSessionMeta: (
     id: string,
@@ -284,7 +286,9 @@ export const api = {
 
   // AI 标题识别（分P标题批量结构化，只补空/弱字段）
   aiParseTitles: (id: string) =>
-    req<{ applied: number; parts: Parsed[] }>(`/sessions/${id}/ai-parse`, { method: 'POST' })
+    req<{ applied: number; checked?: number; parts: Parsed[] }>(`/sessions/${id}/ai-parse`, {
+      method: 'POST'
+    })
 }
 
 export function download(url: string) {

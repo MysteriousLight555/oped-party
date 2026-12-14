@@ -63,13 +63,42 @@
               size="large"
             />
           </template>
+          <div class="view-switch">
+            <button
+              class="vs-btn"
+              :class="{ on: viewMode === 'focus' }"
+              @click="setViewMode('focus')"
+              title="只显示当前这一首，防误触"
+            >
+              专注单曲
+            </button>
+            <button
+              class="vs-btn"
+              :class="{ on: viewMode === 'list' }"
+              @click="setViewMode('list')"
+              title="浏览全部曲目"
+            >
+              全部列表
+            </button>
+          </div>
           <span class="s-progress">已评 {{ doneCount }}/{{ parts.length }}</span>
         </div>
-        <div class="s-row">
+        <div v-if="viewMode === 'list'" class="s-row">
           <el-input v-model="filterText" placeholder="搜索曲名 / 歌手 / 番剧" clearable />
         </div>
+        <div v-if="viewMode === 'list'" class="s-filters">
+          <button
+            v-for="f in filterTabs"
+            :key="f.key"
+            class="s-fchip"
+            :class="{ on: listFilter === f.key }"
+            @click="listFilter = f.key"
+          >
+            {{ f.label }}<span class="cnt">{{ f.count }}</span>
+          </button>
+        </div>
         <p class="s-tip">
-          点分数即保存，再点一下取消；★ 收藏；维度分是参考坐标，可留空。
+          点分数即保存，再点取消；选完可用 <b>±0.5</b> 微调半分；★ 收藏；维度分是参考坐标，可留空。
           <span v-if="session.stage?.blind">本场<b>独立评分</b>：提交前互相看不到分数，主持人揭晓后在大屏统一展示。</span>
         </p>
       </div>
@@ -83,13 +112,30 @@
         title="本场已结束，评分已锁定；已提交的分数仍可查看。"
       />
 
+      <div v-if="viewMode === 'focus' && focusedPart" class="focus-nav">
+        <button class="fnav-btn" :disabled="focusedIndex <= 0" @click="stepFocus(-1)">← 上一首</button>
+        <div class="fnav-mid">
+          <span>第 {{ focusedIndex + 1 }} / {{ parts.length }} 首</span>
+          <button
+            v-if="currentPage != null && focusedPart.page !== currentPage"
+            class="fnav-back"
+            @click="backToOnAir"
+          >
+            回到正在听 (P{{ currentPage }})
+          </button>
+        </div>
+        <button class="fnav-btn" :disabled="focusedIndex >= parts.length - 1" @click="stepFocus(1)">
+          下一首 →
+        </button>
+      </div>
+
       <div class="s-list">
         <div
-          v-for="p in filteredParts"
+          v-for="p in displayParts"
           :key="p.page"
           :ref="el => setItemRef(p.page, el)"
           class="s-item"
-          :class="{ current: p.page === currentPage, locked: session.done }"
+          :class="{ current: p.page === currentPage, locked: session.done, focuscard: viewMode === 'focus' }"
         >
           <div class="s-title">
             <span class="s-num">P{{ p.page }}</span>
@@ -108,12 +154,34 @@
                 v-for="v in scoreRange"
                 :key="v"
                 class="s-btn"
-                :class="{ on: p.scores[me] === v }"
+                :class="{
+                  on: p.scores[me] === v,
+                  near: typeof p.scores[me] === 'number' && p.scores[me] !== v && Math.floor(p.scores[me] as number) === v
+                }"
                 :disabled="session.done"
                 @click="tapScore(p, v)"
               >
                 {{ v }}
               </button>
+              <span v-if="typeof p.scores[me] === 'number'" class="half-wrap">
+                <button
+                  class="s-half"
+                  :disabled="session.done || (p.scores[me] as number) <= cfg.scoreMin"
+                  title="减 0.5 分"
+                  @click="nudgeScore(p, -0.5)"
+                >
+                  −.5
+                </button>
+                <span v-if="!Number.isInteger(p.scores[me])" class="half-val">{{ p.scores[me] }}</span>
+                <button
+                  class="s-half"
+                  :disabled="session.done || (p.scores[me] as number) >= cfg.scoreMax"
+                  title="加 0.5 分"
+                  @click="nudgeScore(p, 0.5)"
+                >
+                  +.5
+                </button>
+              </span>
             </template>
             <el-input-number
               v-else
@@ -157,12 +225,37 @@
                   v-for="v in scoreRange"
                   :key="v"
                   class="s-btn mini"
-                  :class="{ on: p.dimScores?.[d.key]?.[me] === v }"
+                  :class="{
+                    on: p.dimScores?.[d.key]?.[me] === v,
+                    near:
+                      typeof p.dimScores?.[d.key]?.[me] === 'number' &&
+                      p.dimScores?.[d.key]?.[me] !== v &&
+                      Math.floor(p.dimScores?.[d.key]?.[me] as number) === v
+                  }"
                   :disabled="session.done"
                   @click="tapDim(p, d.key, v)"
                 >
                   {{ v }}
                 </button>
+                <span v-if="typeof p.dimScores?.[d.key]?.[me] === 'number'" class="half-wrap mini">
+                  <button
+                    class="s-half mini"
+                    :disabled="session.done || (p.dimScores?.[d.key]?.[me] as number) <= cfg.scoreMin"
+                    @click="nudgeDim(p, d.key, -0.5)"
+                  >
+                    −.5
+                  </button>
+                  <span v-if="!Number.isInteger(p.dimScores?.[d.key]?.[me])" class="half-val">{{
+                    p.dimScores?.[d.key]?.[me]
+                  }}</span>
+                  <button
+                    class="s-half mini"
+                    :disabled="session.done || (p.dimScores?.[d.key]?.[me] as number) >= cfg.scoreMax"
+                    @click="nudgeDim(p, d.key, 0.5)"
+                  >
+                    +.5
+                  </button>
+                </span>
               </template>
               <el-input-number
                 v-else
@@ -189,8 +282,19 @@
               {{ t }}
             </button>
           </div>
+          <div v-if="me" class="s-cmtrow">
+            <input
+              class="s-cmt"
+              :value="p.personComments?.[me] ?? ''"
+              :disabled="session.done"
+              maxlength="80"
+              placeholder="一句话注解（可选，记录为什么给这个分）"
+              @input="onCommentInput(p, $event)"
+              @blur="flushComment(p)"
+            />
+          </div>
         </div>
-        <el-empty v-if="!filteredParts.length" description="没有匹配的分 P" />
+        <el-empty v-if="!displayParts.length" description="没有匹配的分 P" />
       </div>
     </div>
   </div>
@@ -210,6 +314,7 @@ import {
   getParticipantToken
 } from '../auth'
 import { applyPatchBody, createSheetSaveQueue, type PatchBody } from '../sheet-sync'
+import { subscribeSession } from '../session-events'
 import { sessionConfig } from '../sessionConfig'
 import type { Config, Part, Session } from '../types'
 
@@ -226,9 +331,33 @@ const cfg = computed<Config | null>(() =>
 const personSel = ref('')
 const personCustom = ref('')
 const filterText = ref('')
+const listFilter = ref<'all' | 'todo' | 'fav'>('all')
+const viewMode = ref<'list' | 'focus'>(
+  (() => {
+    try {
+      return localStorage.getItem('oped-sheet-view') === 'focus' ? 'focus' : 'list'
+    } catch {
+      return 'list'
+    }
+  })()
+)
+/** 专注模式手动接管闩锁：用户翻到其他首时保留在那里，直到主持人切到新一首或点"回到正在听" */
+const focusManualPage = ref<number | null>(null)
 const tokenPerson = ref('')
 const itemRefs = new Map<number, HTMLElement>()
 const dimOpen = ref<Record<number, boolean>>({})
+const commentTimers = new Map<number, number>()
+const commentSnapshots = new Map<number, string>()
+
+function setViewMode(mode: 'list' | 'focus') {
+  viewMode.value = mode
+  if (mode === 'focus') focusManualPage.value = null
+  try {
+    localStorage.setItem('oped-sheet-view', mode)
+  } catch {
+    /* ignore */
+  }
+}
 
 const queue = createSheetSaveQueue({
   sessionId,
@@ -284,16 +413,72 @@ const scoreRange = computed(() => {
   for (let v = c.scoreMin; v <= c.scoreMax; v++) arr.push(v)
   return arr
 })
+const filterTabs = computed(() => {
+  const all = parts.value
+  const who = me.value
+  return [
+    { key: 'all' as const, label: '全部', count: all.length },
+    {
+      key: 'todo' as const,
+      label: '未评',
+      count: who ? all.filter(p => typeof p.scores?.[who] !== 'number').length : all.length
+    },
+    {
+      key: 'fav' as const,
+      label: '★收藏',
+      count: who ? all.filter(p => p.favorites?.includes(who)).length : 0
+    }
+  ]
+})
+
 const filteredParts = computed(() => {
   const kw = filterText.value.trim().toLowerCase()
-  if (!kw) return parts.value
-  return parts.value.filter(p =>
-    [p.title, p.parsed?.song, p.parsed?.artist, p.parsed?.anime]
+  const who = me.value
+  return parts.value.filter(p => {
+    if (listFilter.value === 'todo' && who && typeof p.scores?.[who] === 'number') return false
+    if (listFilter.value === 'fav' && (!who || !p.favorites?.includes(who))) return false
+    if (!kw) return true
+    return [p.title, p.parsed?.song, p.parsed?.artist, p.parsed?.anime]
       .join(' ')
       .toLowerCase()
       .includes(kw)
-  )
+  })
 })
+
+const focusedPart = computed<Part | null>(() => {
+  if (!parts.value.length) return null
+  if (focusManualPage.value != null) {
+    const manual = parts.value.find(p => p.page === focusManualPage.value)
+    if (manual) return manual
+  }
+  if (currentPage.value != null) {
+    const cur = parts.value.find(p => p.page === currentPage.value)
+    if (cur) return cur
+  }
+  return parts.value[0]
+})
+
+const focusedIndex = computed(() => {
+  if (!focusedPart.value) return -1
+  return parts.value.findIndex(p => p.page === focusedPart.value!.page)
+})
+
+const displayParts = computed(() => {
+  if (viewMode.value === 'focus') {
+    return focusedPart.value ? [focusedPart.value] : []
+  }
+  return filteredParts.value
+})
+
+function stepFocus(delta: number) {
+  const idx = focusedIndex.value + delta
+  if (idx < 0 || idx >= parts.value.length) return
+  focusManualPage.value = parts.value[idx].page
+}
+
+function backToOnAir() {
+  focusManualPage.value = null
+}
 
 /** 主持人明确指定的当前曲 */
 const stagePage = computed(() => {
@@ -375,9 +560,13 @@ function isEditing(): boolean {
   return Boolean(ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName))
 }
 
-// 主持人切歌：手机自动定位（正在输入时不打断）
-watch(stagePage, async page => {
+// 主持人切歌：手机自动定位（正在输入时不打断）；专注模式收到新一首时解除手动接管
+watch(stagePage, async (page, prev) => {
   if (page == null || isEditing()) return
+  if (viewMode.value === 'focus') {
+    if (page !== prev) focusManualPage.value = null
+    return
+  }
   await nextTick()
   scrollTo(page)
 })
@@ -396,10 +585,17 @@ onMounted(async () => {
   try {
     const [s, c] = await Promise.all([api.getSession(sessionId), api.getConfig()])
     normalize(s, c)
-    // 上次没提交成功的修改先叠回界面，随后队列会自动重试
-    const pending = queue.init()
+    // 上次没提交成功的修改先按 cid 校准页码，再叠回界面，随后队列会自动重试
+    queue.init()
+    const dropped = queue.reconcileParts(s.parts)
+    if (dropped > 0) {
+      ElMessage.warning(`有 ${dropped} 条离线修改对应的分P已变更，已跳过`)
+    }
+    const pending = queue.pending.value
     for (const item of pending) {
-      const part = s.parts.find(p => p.page === item.page)
+      const part =
+        (item.cid && item.cid > 0 && s.parts.find(p => p.cid === item.cid)) ||
+        s.parts.find(p => p.page === item.page)
       if (part) applyPatchBody(part, item.body)
     }
     session.value = s
@@ -442,10 +638,11 @@ onMounted(async () => {
   }
 })
 
-// ---------- 轮询别人的进度 / 主持人的当前曲 ----------
+// ---------- 轮询 + SSE 实时同步别人的进度 / 主持人的当前曲 ----------
 let pollTimer: number | undefined
 let refreshTimer: number | undefined
 let refreshing = false
+let sub: { dispose: () => void } | null = null
 
 function scheduleRefresh(delay = 800) {
   window.clearTimeout(refreshTimer)
@@ -462,10 +659,26 @@ async function refreshRemote() {
     const s = await api.getSession(sessionId)
     if (Number(s.rev || 0) < Number(session.value.rev || 0)) return
     normalize(s, cfg.value!)
+    queue.reconcileParts(s.parts)
     const pending = queue.pending.value
     for (const item of pending) {
-      const part = s.parts.find(p => p.page === item.page)
+      const part =
+        (item.cid && item.cid > 0 && s.parts.find(p => p.cid === item.cid)) ||
+        s.parts.find(p => p.page === item.page)
       if (part) applyPatchBody(part, item.body)
+    }
+    // 保留防抖中尚未入队的短评草稿，避免远端刷新把刚打到一半的字冲掉
+    if (me.value && commentTimers.size > 0) {
+      for (const page of commentTimers.keys()) {
+        const localPart = session.value.parts.find(p => p.page === page)
+        const target =
+          (localPart?.cid && localPart.cid > 0 && s.parts.find(p => p.cid === localPart.cid)) ||
+          s.parts.find(p => p.page === page)
+        if (localPart && target) {
+          target.personComments = target.personComments || {}
+          target.personComments[me.value] = localPart.personComments?.[me.value] ?? ''
+        }
+      }
     }
     session.value = s
   } catch (e) {
@@ -489,14 +702,30 @@ function onFocus() {
 }
 
 onMounted(() => {
+  sub = subscribeSession({
+    sessionId,
+    onUpdate: payload => {
+      if (payload.rev > Number(session.value?.rev || 0)) scheduleRefresh(150)
+    },
+    onAuthError: status => {
+      if (status === 401 || status === 403) {
+        clearParticipant(sessionId)
+        router.replace(`/join/${sessionId}`)
+      }
+    }
+  })
+  // SSE 为主，25s 兜底轮询
   pollTimer = window.setInterval(() => {
     if (!document.hidden) void refreshRemote()
-  }, 6000)
+  }, 25000)
   window.addEventListener('online', onOnline)
   window.addEventListener('focus', onFocus)
 })
 
 onBeforeUnmount(() => {
+  for (const t of commentTimers.values()) window.clearTimeout(t)
+  commentTimers.clear()
+  sub?.dispose()
   queue.dispose()
   window.clearInterval(pollTimer)
   window.clearTimeout(refreshTimer)
@@ -528,7 +757,13 @@ function switchIdentity() {
 }
 
 function patch(page: Part, body: Omit<PatchBody, 'person'>, revert?: () => void) {
-  queue.enqueue(page.page, { ...body, person: me.value }, revert)
+  queue.enqueue(page.page, { ...body, person: me.value }, revert, page.cid)
+}
+
+function clampHalf(v: number): number {
+  const min = cfg.value?.scoreMin ?? 1
+  const max = cfg.value?.scoreMax ?? 10
+  return Math.min(max, Math.max(min, Math.round(v * 10) / 10))
 }
 
 // ---------- 打分：先改界面，再由队列可靠提交 ----------
@@ -545,6 +780,13 @@ async function setScore(p: Part, v: number | null) {
 function tapScore(p: Part, v: number) {
   if (p.scores[me.value] === v) void setScore(p, null)
   else void setScore(p, v)
+}
+
+function nudgeScore(p: Part, delta: number) {
+  const cur = p.scores[me.value]
+  if (typeof cur !== 'number') return
+  const next = clampHalf(cur + delta)
+  if (next !== cur) void setScore(p, next)
 }
 
 async function setDim(p: Part, key: string, v: number | null) {
@@ -565,6 +807,13 @@ async function setDim(p: Part, key: string, v: number | null) {
 function tapDim(p: Part, key: string, v: number) {
   if (p.dimScores?.[key]?.[me.value] === v) void setDim(p, key, null)
   else void setDim(p, key, v)
+}
+
+function nudgeDim(p: Part, key: string, delta: number) {
+  const cur = p.dimScores?.[key]?.[me.value]
+  if (typeof cur !== 'number') return
+  const next = clampHalf(cur + delta)
+  if (next !== cur) void setDim(p, key, next)
 }
 
 async function tapFav(p: Part) {
@@ -605,6 +854,52 @@ async function toggleTag(p: Part, t: string) {
     { personTags: arr },
     () => {
       if (p.personTags) p.personTags[me.value] = before
+    }
+  )
+}
+
+// ---------- 个人一句话短评（600ms 防抖 + blur 立即入队） ----------
+function onCommentInput(p: Part, e: Event) {
+  if (session.value?.done || !me.value) return
+  const val = (e.target as HTMLInputElement).value.slice(0, 80)
+  p.personComments = p.personComments || {}
+  if (!commentSnapshots.has(p.page)) {
+    commentSnapshots.set(p.page, p.personComments[me.value] ?? '')
+  }
+  p.personComments[me.value] = val
+  const prevTimer = commentTimers.get(p.page)
+  if (prevTimer) window.clearTimeout(prevTimer)
+  commentTimers.set(
+    p.page,
+    window.setTimeout(() => {
+      commentTimers.delete(p.page)
+      void commitComment(p)
+    }, 600)
+  )
+}
+
+function flushComment(p: Part) {
+  const t = commentTimers.get(p.page)
+  if (!t) return
+  window.clearTimeout(t)
+  commentTimers.delete(p.page)
+  void commitComment(p)
+}
+
+async function commitComment(p: Part) {
+  if (session.value?.done) return
+  if (!(await guard())) return
+  const before = commentSnapshots.get(p.page) ?? ''
+  commentSnapshots.delete(p.page)
+  const text = (p.personComments?.[me.value] ?? '').trim().slice(0, 80)
+  if (text === before.trim()) return
+  patch(
+    p,
+    { personComment: text || null },
+    () => {
+      p.personComments = p.personComments || {}
+      if (before) p.personComments[me.value] = before
+      else delete p.personComments[me.value]
     }
   )
 }
@@ -976,6 +1271,160 @@ function fmtDvg(x: number): string {
   border-color: #ffd6e2;
   color: #fb7299;
   font-weight: 600;
+}
+.view-switch {
+  display: inline-flex;
+  background: #f3f4f8;
+  border-radius: 16px;
+  padding: 2px;
+  gap: 2px;
+}
+.vs-btn {
+  border: none;
+  background: transparent;
+  color: #61666d;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 14px;
+  cursor: pointer;
+}
+.vs-btn.on {
+  background: #fff;
+  color: #fb7299;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.s-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.s-fchip {
+  border: 1px solid #e3e5e9;
+  background: #fafbfc;
+  color: #61666d;
+  border-radius: 14px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.s-fchip .cnt {
+  margin-left: 4px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.s-fchip.on {
+  background: #fff0f4;
+  border-color: #ffd6e2;
+  color: #fb7299;
+  font-weight: 600;
+}
+.focus-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.fnav-btn {
+  border: 1px solid #dcdfe6;
+  background: #fff;
+  color: #30333a;
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.fnav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.fnav-mid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #9499a0;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.fnav-back {
+  border: 1px solid #ffe2c8;
+  background: #fff7f0;
+  color: #d48224;
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.s-item.focuscard {
+  padding: 16px;
+}
+.s-btn.near {
+  border-color: #fb7299;
+  color: #fb7299;
+  background: #fff0f4;
+  font-weight: 600;
+}
+.half-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+  background: #fff5f8;
+  border: 1px solid #ffd6e2;
+  border-radius: 16px;
+  padding: 2px 4px;
+}
+.s-half {
+  border: none;
+  background: #fff;
+  color: #c23966;
+  border-radius: 12px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.s-half.mini {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+.s-half:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.half-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fb7299;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+.s-cmtrow {
+  margin-top: 8px;
+}
+.s-cmt {
+  width: 100%;
+  height: 32px;
+  border: 1px solid #e6e8ec;
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: #30333a;
+  background: #fafbfc;
+  outline: none;
+}
+.s-cmt:focus {
+  border-color: #fb7299;
+  background: #fff;
+}
+.s-cmt:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 .sheet-loading {
   text-align: center;
