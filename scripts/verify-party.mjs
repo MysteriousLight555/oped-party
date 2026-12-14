@@ -439,24 +439,60 @@ async function main() {
         403,
         '朋友不能调用付费 AI 标题识别'
       )
-      const parseReceived = new Promise(resolve => { aiArrived = resolve })
-      aiContent = JSON.stringify({ list: latest.parts.map((p, i) => ({ page: i + 1, kind: 'OP', anime: '补全番名', song: '补全曲名', artist: '补全歌手' })) })
-      const parsing = api('POST', `/sessions/${sessionId}/ai-parse`, { headers: hostHeaders })
-      await parseReceived
-      await api('POST', `/sessions/${sessionId}/reopen`, { headers: hostHeaders })
-      await api('PUT', `/sessions/${sessionId}/part/1`, {
-        headers: { 'x-participant-token': tokenA }, body: { person: '小林', score: 6.5 }
+      // 全部已完整解析的期次：零外部调用直接返回
+      let parseCallCount = 0
+      const zeroParse = await api('POST', `/sessions/${sessionId}/ai-parse`, { headers: hostHeaders })
+      eq(zeroParse.applied, 0, '已完整解析时无需调用 AI')
+      eq(zeroParse.checked, 0, '已完整解析时 checked 为 0')
+
+      // 建一条弱解析曲目，验证 AI 标题识别只发弱解析条目且返回后不覆盖并发评分与人工修正
+      const weakSession = await api('POST', '/sessions', {
+        headers: hostHeaders,
+        body: { mode: 'manual', name: '弱解析并发回归', lines: ['没有拆分的原始标题'] }
       })
-      await api('PUT', `/sessions/${sessionId}/patch`, { headers: hostHeaders, body: {
-        ops: [{ t: 'part', page: 1, field: 'parsed', value: { kind: 'ED', anime: '手动番名', song: '手动曲名', artist: '手动歌手' } }]
-      } })
-      await api('POST', `/sessions/${sessionId}/finish`, { headers: hostHeaders, body: { force: true } })
+      const weakGuest = await api('POST', `/sessions/${weakSession.id}/join`, {
+        body: { person: '小林', pin: weakSession.pin }
+      })
+      const parseReceived = new Promise(resolve => {
+        aiArrived = () => {
+          parseCallCount += 1
+          resolve()
+        }
+      })
+      aiContent = JSON.stringify({
+        list: [{ page: 1, kind: 'OP', anime: '补全番名', song: '补全曲名', artist: '补全歌手' }]
+      })
+      const parsing = api('POST', `/sessions/${weakSession.id}/ai-parse`, { headers: hostHeaders })
+      await parseReceived
+      eq(parseCallCount, 1, '弱解析曲目触发一次 AI 识别请求')
+      await api('PUT', `/sessions/${weakSession.id}/part/1`, {
+        headers: { 'x-participant-token': weakGuest.token },
+        body: { person: '小林', score: 6.5 }
+      })
+      await api('PUT', `/sessions/${weakSession.id}/patch`, {
+        headers: hostHeaders,
+        body: {
+          ops: [
+            {
+              t: 'part',
+              page: 1,
+              field: 'parsed',
+              value: { kind: 'ED', anime: '手动番名', song: '手动曲名', artist: '手动歌手' }
+            }
+          ]
+        }
+      })
+      await api('POST', `/sessions/${weakSession.id}/finish`, {
+        headers: hostHeaders,
+        body: { force: true }
+      })
       respondToAi()
       await parsing
-      const parsed = await api('GET', `/sessions/${sessionId}`, { headers: hostHeaders })
+      const parsed = await api('GET', `/sessions/${weakSession.id}`, { headers: hostHeaders })
       eq(parsed.parts[0].scores['小林'], 6.5, 'AI 标题识别不覆盖期间新评分')
       eq(parsed.parts[0].parsed.song, '手动曲名', 'AI 标题识别保留期间人工修正')
       eq(parsed.done, true, 'AI 标题识别不回退结束状态')
+      await api('DELETE', `/sessions/${weakSession.id}`, { headers: hostHeaders })
     } finally {
       provider.closeAllConnections()
       await new Promise(resolve => provider.close(resolve))
@@ -511,6 +547,77 @@ async function main() {
     const aggregate = await api('GET', '/reports/all/json', { headers: hostHeaders })
     ok(!aggregate.sessions.some(s => s.id === scoped.id), '临时场正确排除出全期总榜')
     await api('PUT', '/config', { headers: hostHeaders, body: global })
+
+    console.log('\n[15] SSE 实时推送、实时榜单接口与手机端个人短评')
+    // 转发且无凭证访问 SSE 应被拒
+    const unauthSse = await fetch(`${BASE}/sessions/${scoped.id}/events`, {
+      headers: { 'x-forwarded-for': '1.2.3.4' }
+    })
+    eq(unauthSse.status, 403, '无凭证访问 SSE 被拒绝')
+    // 参与者不能读主持人的实时榜单
+    await expectError(
+      () => api('GET', `/sessions/${scoped.id}/stats`, { headers: guestHeaders }),
+      403,
+      '参与者不能直接读取实时榜单'
+    )
+    // 参与者建立 SSE 连接，验证 ready 与 stage 变更推送且不泄露他人分数
+    const sseCtrl = new AbortController()
+    const sseRes = await fetch(`${BASE}/sessions/${scoped.id}/events`, {
+      headers: { ...guestHeaders, 'x-forwarded-for': '1.2.3.4', Accept: 'text/event-stream' },
+      signal: sseCtrl.signal
+    })
+    eq(sseRes.status, 200, '参与者凭 Header 可订阅 SSE')
+    const reader = sseRes.body.getReader()
+    const dec = new TextDecoder()
+    let sseBuf = ''
+    async function nextEvent(target) {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const idx = sseBuf.indexOf('\n\n')
+        if (idx >= 0) {
+          const block = sseBuf.slice(0, idx)
+          sseBuf = sseBuf.slice(idx + 2)
+          const ev = (block.match(/^event:\s*(.+)$/m) || [])[1]?.trim()
+          const raw = (block.match(/^data:\s*(.+)$/m) || [])[1]?.trim()
+          if (ev === target && raw) return JSON.parse(raw)
+          continue
+        }
+        const { value, done } = await reader.read()
+        if (done) break
+        sseBuf += dec.decode(value, { stream: true })
+      }
+      throw new Error(`等待 SSE ${target} 超时`)
+    }
+    const readyEv = await nextEvent('ready')
+    ok(typeof readyEv.rev === 'number', 'SSE 首帧携带当前 rev')
+    ok(readyEv.scores === undefined, 'SSE 首帧不泄露任何分数')
+    await api('PUT', `/sessions/${scoped.id}/stage`, {
+      headers: hostHeaders,
+      body: { blind: true }
+    })
+    const updateEv = await nextEvent('update')
+    eq(updateEv.stage?.blind, true, 'SSE 实时收到 blind 变更')
+    ok(updateEv.rev > readyEv.rev, 'SSE 广播递增后的 rev')
+    ok(updateEv.scores === undefined, 'SSE 更新帧不泄露分数')
+    sseCtrl.abort()
+
+    // 手机端个人短评 + 0.5 半分写入
+    await api('PUT', `/sessions/${scoped.id}`, {
+      headers: hostHeaders,
+      body: { followGlobal: false }
+    })
+    const cmtRes = await api('PUT', `/sessions/${scoped.id}/part/1`, {
+      headers: guestHeaders,
+      body: { person: '朋友', score: 8.5, personComment: '副歌情怀拉满' }
+    })
+    eq(cmtRes.scores['朋友'], 8.5, '手机端支持 0.5 半分')
+    eq(cmtRes.personComments['朋友'], '副歌情怀拉满', '手机端个人短评正常落库')
+
+    // 主持人实时榜单统计接口
+    const stats = await api('GET', `/sessions/${scoped.id}/stats`, { headers: hostHeaders })
+    eq(stats.rankedTop.length, 1, '实时榜单返回已评曲目')
+    eq(stats.rankedTop[0].page, 1, '实时榜单曲目页码正确')
+    ok(stats.personStats.length >= 1, '实时榜单返回成员统计')
   } finally {
     child.kill()
     await wait(200)

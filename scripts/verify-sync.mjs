@@ -48,6 +48,7 @@ function load(relative, api = {}, extra = '') {
     if (name.endsWith('/api')) return { api, ApiError }
     if (name.endsWith('/session-sync')) return load('src/session-sync.ts')
     if (name.endsWith('/sheet-sync')) return load('src/sheet-sync.ts', api)
+    if (name.endsWith('/session-events')) return { subscribeSession: () => ({ dispose() {} }) }
     if (name.endsWith('/sessionConfig')) return load('src/sessionConfig.ts')
     if (name.endsWith('/auth')) return { auth: { host: false } }
     if (name.endsWith('.vue')) return {}
@@ -74,7 +75,7 @@ function fixture() {
 }
 function workbench(api) {
   return load('src/views/WorkbenchView.vue', api, `
-    export { session, doSave, finishParty, personInline, addPersonInline };
+    export { session, currentIndex, doSave, finishParty, personInline, addPersonInline, refreshSilently };
     export function init(s: Session) {
       session.value = cloneData(s); base = cloneData(s); baseRev = s.rev || 0;
       globalCfg.value = { dimensions: [], persons: ['甲', '乙'], tags: [], scoreMin: 1, scoreMax: 10 };
@@ -270,6 +271,67 @@ await check('歌词返回时保留新评分和锁定状态，换版本后不挂�
   await assert.rejects(fetchLyric(stored, oldPart), /歌曲已变更/)
   assert.equal(saved, 1)
   assert.equal(stored.parts[0].ncm.lyric, undefined)
+})
+
+await check('同步分P新增或重排页码：无未提交修改时刷新列表并按 cid 跟随当前曲', async () => {
+  const s1 = fixture()
+  s1.parts[0].cid = 1001
+  const s2 = fixture()
+  s2.rev = 2
+  s2.parts = [
+    { page: 1, cid: 9999, title: '插入新曲', parsed: {}, scores: {}, dimScores: {}, favorites: [], tags: [], comment: '', personTags: {}, personComments: {}, skipped: false },
+    { ...s1.parts[0], page: 2, cid: 1001 }
+  ]
+  const view = workbench({ getSession: async () => s2 })
+  view.init(s1)
+  view.currentIndex.value = 0
+  await view.refreshSilently({ forceParts: true })
+  assert.equal(view.session.value.parts.length, 2)
+  assert.equal(view.currentIndex.value, 1)
+  assert.equal(view.session.value.parts[view.currentIndex.value].cid, 1001)
+})
+
+await check('分P结构变更时若有未提交修改：拒绝强行替换，防止 pending op 错位', async () => {
+  const s1 = fixture()
+  s1.parts[0].cid = 1001
+  const s2 = fixture()
+  s2.rev = 2
+  s2.parts = [
+    { page: 1, cid: 9999, title: '插入新曲', parsed: {}, scores: {}, dimScores: {}, favorites: [], tags: [], comment: '', personTags: {}, personComments: {}, skipped: false },
+    { ...s1.parts[0], page: 2, cid: 1001 }
+  ]
+  const view = workbench({ getSession: async () => s2 })
+  view.init(s1)
+  view.session.value.parts[0].scores.甲 = 9.5
+  await view.refreshSilently({ forceParts: true })
+  assert.equal(view.session.value.parts.length, 1)
+  assert.equal(view.session.value.parts[0].scores.甲, 9.5)
+})
+
+await check('手机端离线队列按 cid 校准重排后的页码，已删分P安全丢弃', async () => {
+  const sent = []
+  const queue = load('src/sheet-sync.ts', {
+    patchPart: async (_id, page, body) => { sent.push({ page, body }); return { rev: 5 } }
+  }).createSheetSaveQueue({ sessionId: 'cid-remap' })
+  try {
+    navigator.onLine = false
+    queue.enqueue(1, { person: '甲', score: 8.5 }, undefined, 1001)
+    queue.enqueue(2, { person: '甲', personComment: '被删掉的曲子' }, undefined, 2002)
+    const dropped = queue.reconcileParts([
+      { page: 1, cid: 9999 },
+      { page: 2, cid: 1001 }
+    ])
+    assert.equal(dropped, 1)
+    assert.equal(queue.pendingCount.value, 1)
+    navigator.onLine = true
+    await queue.flush()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].page, 2)
+    assert.equal(sent[0].body.score, 8.5)
+  } finally {
+    navigator.onLine = true
+    queue.dispose()
+  }
 })
 
 console.log(`\n保存时序：${passed} 项通过`)
