@@ -49,6 +49,7 @@ import { renderSessionMd, renderAllMd } from './report-md.js'
 import { buildSessionWorkbook, buildAllWorkbook } from './report-xlsx.js'
 import { renderSheetHtml } from './sheet.js'
 import { loadAiConfig, saveAiConfig, aiInfo, generateReview, testConnection, aiParseTitles } from './ai.js'
+import { subscribeSessionEvents, broadcastSession, closeSessionEvents } from './events.js'
 import {
   ncmStatus,
   matchPart,
@@ -138,6 +139,13 @@ function actorOf(req, session) {
     return { role: 'participant', person: token.person }
   }
   return null
+}
+
+/** 落盘并向该期实时订阅端广播轻量元数据变更信号 */
+function persistSession(session, kind = 'update', opts = {}) {
+  saveSession(session)
+  broadcastSession(session, kind, opts)
+  return session
 }
 
 // API 一律不缓存：大屏/手机每几秒轮询，拿到旧数据会显示错歌
@@ -382,6 +390,55 @@ app.get('/api/sessions/:id', (req, res) => {
   })
 })
 
+/** 实时事件流（SSE）：只推版本号/当前曲/状态元数据，不直接推送他人分数 */
+app.get('/api/sessions/:id/events', (req, res) => {
+  const config = loadConfig()
+  const s = loadParty(req, res, config)
+  if (!s) return
+  const actor = actorOf(req, s)
+  if (!actor) {
+    return res.status(403).json({ error: '请先通过邀请链接加入本场', code: 'NEED_JOIN' })
+  }
+  subscribeSessionEvents(req, res, s)
+})
+
+/** 实时榜单摘要（复用后端 sessionStats，避免前端自算漂移） */
+app.get('/api/sessions/:id/stats', hostOnly, (req, res) => {
+  const config = loadConfig()
+  const s = loadParty(req, res, config)
+  if (!s) return
+  const st = sessionStats(s, sessionConfig(s, config))
+  const mapRow = r => ({
+    page: r.part.page,
+    song: r.part.parsed?.song || r.part.title,
+    artist: r.part.parsed?.artist || '',
+    anime: r.part.parsed?.anime || '',
+    kind: r.part.parsed?.kind || '',
+    avg: r.avg,
+    div: r.div,
+    std: r.std,
+    hot: r.hot,
+    favCount: r.favCount,
+    voters: r.voters.length,
+    scores: r.part.scores || {}
+  })
+  ok(res).json({
+    rev: s.rev,
+    hotLine: st.hotLine,
+    totalActive: st.totalActive,
+    votedCount: st.votedCount,
+    completeCount: st.completeCount,
+    rankedTop: st.ranked.slice(0, 15).map(mapRow),
+    controversial: st.controversial.slice(0, 6).map(mapRow),
+    personStats: st.personTops.map(pt => ({
+      person: pt.person,
+      avgGiven: pt.avgGiven,
+      ratedCount: st.ranked.filter(r => typeof r.part.scores?.[pt.person] === 'number').length,
+      favCount: st.ranked.filter(r => (r.part.favorites || []).includes(pt.person)).length
+    }))
+  })
+})
+
 /** 字段级合并写入：工作台自动保存走这里，只提交"我改过的格子"，不会整期回写 */
 app.put(
   '/api/sessions/:id/patch',
@@ -414,7 +471,7 @@ app.put(
       return ok(res).json({ saved: false, changed: 0, rev: revBefore, conflicts: [] })
     }
     const r = applyOps(s, ops, { config: sessionConfig(s, config), actor })
-    if (r.changed > 0) saveSession(s)
+    if (r.changed > 0) persistSession(s, 'patch')
     ok(res).json({
       saved: r.changed > 0,
       changed: r.changed,
@@ -463,7 +520,7 @@ app.put('/api/sessions/:id', hostOnly, (req, res) => {
   if (typeof body.noGlobal === 'boolean') {
     s.noGlobal = body.noGlobal
   }
-  saveSession(s)
+  persistSession(s, 'meta', { immediate: true })
   ok(res).json({
     saved: true,
     rev: s.rev,
@@ -477,6 +534,7 @@ app.put('/api/sessions/:id', hostOnly, (req, res) => {
 })
 
 app.delete('/api/sessions/:id', hostOnly, (req, res) => {
+  closeSessionEvents(req.params.id)
   deleteSession(req.params.id)
   ok(res).json({ deleted: true })
 })
@@ -499,6 +557,13 @@ app.post('/api/sessions/:id/sync-parts', hostOnly, wrap(async (req, res) => {
   } catch (e) {
     return res.status(502).json({ error: `B站接口调用失败：${e.message}，稍后再试` })
   }
+
+  // 同步前记下当前投影曲的 cid：页码重排时按 cid 跟随，避免静默指到另一首歌
+  const prevStagePart =
+    typeof s.stage?.currentPage === 'number'
+      ? s.parts.find(p => p.page === s.stage.currentPage)
+      : null
+  const prevStageCid = prevStagePart && prevStagePart.cid > 0 ? prevStagePart.cid : 0
 
   const byCid = new Map(s.parts.filter(p => p.cid > 0).map(p => [p.cid, p]))
   const freshCids = new Set(video.parts.filter(p => p.cid > 0).map(p => p.cid))
@@ -547,10 +612,15 @@ app.post('/api/sessions/:id/sync-parts', hostOnly, wrap(async (req, res) => {
   if (video.title && video.title !== s.videoTitle) s.videoTitle = video.title
   if (video.cover) s.cover = video.cover
   if (typeof video.desc === 'string') s.desc = video.desc
-  if (!s.parts.some(p => p.page === s.stage.currentPage)) {
+  if (prevStageCid > 0) {
+    const relocated = s.parts.find(p => p.cid === prevStageCid)
+    s.stage.currentPage = relocated
+      ? relocated.page
+      : (s.parts.find(p => !p.skipped)?.page ?? null)
+  } else if (!s.parts.some(p => p.page === s.stage.currentPage)) {
     s.stage.currentPage = s.parts.find(p => !p.skipped)?.page ?? null
   }
-  saveSession(s)
+  persistSession(s, 'sync-parts', { immediate: true })
   ok(res).json({
     added: newParts.length,
     updated,
@@ -589,7 +659,7 @@ app.put(
     }
     if (body.revealed !== undefined) s.stage.revealed = Boolean(body.revealed)
     s.stage.updatedAt = new Date().toISOString()
-    saveSession(s)
+    persistSession(s, 'stage', { immediate: true })
     ok(res).json({ stage: s.stage, rev: s.rev })
   })
 )
@@ -610,7 +680,7 @@ app.post(
       })
     }
     s.done = true
-    saveSession(s)
+    persistSession(s, 'finish', { immediate: true })
     ok(res).json({
       done: true,
       rev: s.rev,
@@ -625,7 +695,7 @@ app.post('/api/sessions/:id/reopen', hostOnly, (req, res) => {
   const s = loadParty(req, res, config)
   if (!s) return
   s.done = false
-  saveSession(s)
+  persistSession(s, 'reopen', { immediate: true })
   ok(res).json({ done: false, rev: s.rev })
 })
 
@@ -690,7 +760,7 @@ app.post(
     if (!members.includes(person)) {
       if (s.done) return res.status(409).json({ error: '本场已经结束', code: 'SESSION_CLOSED' })
       addMember(s, person, config)
-      saveSession(s)
+      persistSession(s, 'join', { immediate: true })
     }
     const token = issueParticipantToken(s.id, person)
     ok(res).json({
@@ -798,7 +868,7 @@ app.put(
     if (!ops.length) return res.status(400).json({ error: '没有要保存的内容' })
 
     const r = applyOps(s, ops, { config: sessionConfig(s, config), actor })
-    if (r.changed > 0) saveSession(s)
+    if (r.changed > 0) persistSession(s, 'part')
     const visiblePart = actor.role === 'participant'
       ? participantSession(s, config, actor.person).parts.find(p => p.page === page)
       : part
@@ -908,7 +978,7 @@ app.post('/api/sessions/:id/import', hostOnly, (req, res) => {
     }
   }
 
-  saveSession(s)
+  persistSession(s, 'import', { immediate: true })
   ok(res).json({
     addedPersons: added,
     scores: total,
@@ -1328,36 +1398,66 @@ app.post('/api/restore', hostOnly, (req, res) => {
   ok(res).json({ configRestored: true, sessionsRestored: n, sessionIds: ids })
 })
 
-// AI 标题识别：分P标题批量结构化，只补空/弱字段，不覆盖已解析和人工修正的信息
+// AI 标题识别：只对存在空/弱字段的分P分批请求，只补空缺，不覆盖已解析和人工修正的信息
+function isWeakParsedPart(p) {
+  const cur = p?.parsed || {}
+  return !cur.kind || !cur.anime || !cur.song || cur.song === p.title || !cur.artist
+}
+
 app.post('/api/sessions/:id/ai-parse', hostOnly, async (req, res) => {
   const session = getSession(req.params.id)
   if (!session) return res.status(404).json({ error: '期次不存在' })
+  const targets = (session.parts || [])
+    .filter(isWeakParsedPart)
+    .map(p => ({ page: p.page, cid: p.cid || 0, title: p.title }))
+  if (!targets.length) {
+    return ok(res).json({ applied: 0, checked: 0, parts: session.parts.map(p => p.parsed) })
+  }
+  const aiCfg = loadAiConfig()
+  const BATCH_SIZE = 35
+  let applied = 0
   try {
-    const list = await aiParseTitles(loadAiConfig(), session.parts.map(p => p.title))
-    const latest = getSession(session.id)
-    if (!latest) return res.status(404).json({ error: '期次不存在' })
-    let applied = 0
-    latest.parts.forEach((p, i) => {
-      const e = list[i]
-      if (!e) return
-      const cur = p.parsed
-      const next = { ...cur }
-      const fill = (key, val) => {
-        // song === title 说明正则没解析出来，视为弱字段允许补
-        const weak = key === 'song' ? !cur.song || cur.song === p.title : !cur[key]
-        if (val && weak && val !== p.title) {
-          next[key] = val
-          applied++
+    for (let offset = 0; offset < targets.length; offset += BATCH_SIZE) {
+      const batch = targets.slice(offset, offset + BATCH_SIZE)
+      const list = await aiParseTitles(aiCfg, batch.map(t => t.title))
+      // 每批结束后重读最新快照再合并，避免耗时期间覆盖并发写入的分数
+      const latest = getSession(session.id)
+      if (!latest) return res.status(404).json({ error: '期次不存在' })
+      let batchApplied = 0
+      batch.forEach((target, i) => {
+        const e = list[i]
+        if (!e) return
+        const p =
+          (target.cid > 0 && latest.parts.find(x => x.cid === target.cid)) ||
+          latest.parts.find(x => x.page === target.page)
+        if (!p) return
+        const cur = p.parsed || { kind: '', anime: '', song: '', artist: '' }
+        const next = { ...cur }
+        const fill = (key, val) => {
+          // song === title 说明正则没解析出来，视为弱字段允许补
+          const weak = key === 'song' ? !cur.song || cur.song === p.title : !cur[key]
+          if (val && weak && val !== p.title) {
+            next[key] = val
+            batchApplied++
+          }
         }
+        fill('kind', e.kind)
+        fill('anime', e.anime)
+        fill('song', e.song)
+        fill('artist', e.artist)
+        p.parsed = next
+      })
+      if (batchApplied > 0) {
+        applied += batchApplied
+        persistSession(latest, 'ai-parse', { immediate: true })
       }
-      fill('kind', e.kind)
-      fill('anime', e.anime)
-      fill('song', e.song)
-      fill('artist', e.artist)
-      p.parsed = next
+    }
+    const finalSession = getSession(session.id)
+    ok(res).json({
+      applied,
+      checked: targets.length,
+      parts: (finalSession?.parts || []).map(p => p.parsed)
     })
-    saveSession(latest)
-    ok(res).json({ applied, parts: latest.parts.map(p => p.parsed) })
   } catch (e) {
     res.status(400).json({ error: e.message })
   }
