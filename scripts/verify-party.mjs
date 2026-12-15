@@ -618,6 +618,119 @@ async function main() {
     eq(stats.rankedTop.length, 1, '实时榜单返回已评曲目')
     eq(stats.rankedTop[0].page, 1, '实时榜单曲目页码正确')
     ok(stats.personStats.length >= 1, '实时榜单返回成员统计')
+
+    console.log('\n[16] B 站切P自动同步、油猴脚本与战报长图数据接口')
+    // 权限：参与者/公网无凭证不能调用 B 站同步、脚本下载与战报数据
+    await expectError(
+      () => api('POST', '/bili-sync', { headers: guestHeaders, body: { sessionId: scoped.id, page: 1 } }),
+      403,
+      '参与者不能触发 B 站切歌同步'
+    )
+    await expectError(
+      () => api('GET', `/sessions/${scoped.id}/poster-data`, { headers: guestHeaders }),
+      403,
+      '参与者不能读取主持人的战报长图数据'
+    )
+    const unauthScript = await fetch(`${BASE}/bili-sync.user.js`, {
+      headers: { 'x-forwarded-for': '1.2.3.4' }
+    })
+    eq(unauthScript.status, 403, '无凭证远端不能下载同步脚本')
+
+    // CORS 预检仅放行 bilibili.com 且允许 Private Network
+    const preflight = await fetch(`${BASE}/bili-sync`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://www.bilibili.com' }
+    })
+    eq(preflight.status, 204, 'B站 CORS 预检返回 204')
+    eq(preflight.headers.get('access-control-allow-origin'), 'https://www.bilibili.com', '放行 bilibili.com 源')
+    eq(preflight.headers.get('access-control-allow-private-network'), 'true', '放行本地私有网络访问')
+
+    // 未匹配的无关 BV 号静默返回 matched: false
+    const unmatched = await api('POST', '/bili-sync', {
+      headers: hostHeaders,
+      body: { bvid: 'BV1NotExist999', page: 3 }
+    })
+    eq(unmatched.matched, false, '无关 B 站视频静默忽略不误触')
+
+    // 盲评下先揭晓 P1，再通过 B 站切歌到 P2：应自动隐藏并携带 source=bili 通过 SSE 广播
+    const biliSess = await api('POST', '/sessions', {
+      headers: hostHeaders,
+      body: { mode: 'manual', name: 'B站联动回归', lines: ['【OP】第一首', '【ED】第二首'] }
+    })
+    await api('PUT', `/sessions/${biliSess.id}/stage`, {
+      headers: hostHeaders,
+      body: { currentPage: 1, blind: true, revealed: true }
+    })
+    const biliSseCtrl = new AbortController()
+    const biliSseRes = await fetch(`${BASE}/sessions/${biliSess.id}/events`, {
+      headers: hostHeaders,
+      signal: biliSseCtrl.signal
+    })
+    eq(biliSseRes.status, 200, '主持人建立 SSE 监听 B 站同步')
+    const biliReader = biliSseRes.body.getReader()
+    const biliDec = new TextDecoder()
+    let biliBuf = ''
+    async function nextBiliEvent(target) {
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const idx = biliBuf.indexOf('\n\n')
+        if (idx >= 0) {
+          const block = biliBuf.slice(0, idx)
+          biliBuf = biliBuf.slice(idx + 2)
+          const ev = (block.match(/^event:\s*(.+)$/m) || [])[1]?.trim()
+          const raw = (block.match(/^data:\s*(.+)$/m) || [])[1]?.trim()
+          if (ev === target && raw) return JSON.parse(raw)
+          continue
+        }
+        const { value, done } = await biliReader.read()
+        if (done) break
+        biliBuf += biliDec.decode(value, { stream: true })
+      }
+      throw new Error(`等待 B 站同步 SSE ${target} 超时`)
+    }
+    await nextBiliEvent('ready')
+    const syncTo2 = await api('POST', '/bili-sync', {
+      headers: hostHeaders,
+      body: { sessionId: biliSess.id, page: 2 }
+    })
+    eq(syncTo2.matched, true, 'B站切歌匹配到期次')
+    eq(syncTo2.changed, true, 'B站切到 P2 触发变更')
+    eq(syncTo2.page, 2, '当前曲切到 P2')
+    eq(syncTo2.stage?.source, 'bili', 'stage.source 标记为 bili')
+    eq(syncTo2.stage?.revealed, false, '盲评下 B 站切歌自动重新隐藏分数')
+    const biliUpdateEv = await nextBiliEvent('update')
+    eq(biliUpdateEv.stage?.currentPage, 2, 'SSE 立即广播 B 站切到的 P2')
+    eq(biliUpdateEv.stage?.source, 'bili', 'SSE 广播携带 source=bili')
+    biliSseCtrl.abort()
+
+    // 同页重复同步保持幂等、不递增 rev
+    const syncAgain = await api('POST', '/bili-sync', {
+      headers: hostHeaders,
+      body: { sessionId: biliSess.id, page: 2 }
+    })
+    eq(syncAgain.changed, false, '相同分P重复同步保持幂等')
+    eq(syncAgain.rev, syncTo2.rev, '幂等同步不递增 rev')
+
+    // 状态查询接口返回最新联动记录
+    const syncStatus = await api('GET', `/bili-sync/status?sessionId=${biliSess.id}`, {
+      headers: hostHeaders
+    })
+    eq(syncStatus.session?.page, 2, '同步状态记录最新页码')
+
+    // 动态油猴脚本生成校验
+    const scriptRes = await fetch(`${BASE}/bili-sync.user.js`, { headers: hostHeaders })
+    eq(scriptRes.status, 200, '主持人可获取油猴同步脚本')
+    const scriptText = await scriptRes.text()
+    ok(scriptText.includes('==UserScript==') && scriptText.includes('GM_xmlhttpRequest'), '脚本含标准 UserScript 头与 GM_xmlhttpRequest')
+    ok(scriptText.includes(`http://127.0.0.1:${PORT}/api/bili-sync`), '脚本自动写入当前本机端口地址')
+
+    // 战报长图数据接口校验
+    const poster = await api('GET', `/sessions/${scoped.id}/poster-data`, { headers: hostHeaders })
+    eq(poster.session?.id, scoped.id, '战报数据包含期次信息')
+    eq(poster.summary?.votedCount, 1, '战报摘要统计已评曲数正确')
+    eq(poster.ranked.length, 1, '战报榜单条目数正确')
+    eq(poster.ranked[0].page, 1, '战报榜首页码正确')
+    ok(Array.isArray(poster.personStats) && poster.personStats.length >= 1, '战报包含评委概况')
   } finally {
     child.kill()
     await wait(200)
