@@ -94,6 +94,9 @@
                 <el-dropdown-item @click="preview(api.sessionReport(s.id, 'html', true))"
                   >预览排行榜</el-dropdown-item
                 >
+                <el-dropdown-item @click="openPoster(s.id)"
+                  >🖼 战报长图（发群）</el-dropdown-item
+                >
                 <el-dropdown-item divided @click="download(api.sessionReport(s.id, 'html'))"
                   >下载 HTML</el-dropdown-item
                 >
@@ -143,6 +146,11 @@
       v-model="inviteOpen"
       :session="inviteSession"
       @changed="onInviteChanged"
+    />
+
+    <PosterDialog
+      v-model="posterOpen"
+      :session-id="posterSessionId"
     />
 
     <el-dialog v-model="showCreate" title="新建一期" width="560px">
@@ -201,6 +209,7 @@ import { RouterLink } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, download, ApiError } from '../api'
 import InviteDialog from '../components/InviteDialog.vue'
+import PosterDialog from '../components/PosterDialog.vue'
 import type { Config, Session, SessionMeta, StageState } from '../types'
 
 const router = useRouter()
@@ -214,7 +223,14 @@ const createForm = ref({ bvidInput: '', name: '', manualTitle: '', lines: '' })
 const fileInput = ref<HTMLInputElement | null>(null)
 const inviteOpen = ref(false)
 const inviteSession = ref<Session | null>(null)
+const posterOpen = ref(false)
+const posterSessionId = ref('')
 let importTarget = ''
+
+function openPoster(id: string) {
+  posterSessionId.value = id
+  posterOpen.value = true
+}
 
 async function refresh() {
   sessions.value = await api.listSessions()

@@ -66,7 +66,7 @@
       <div class="meta">共 {{ totalActive }} 首 · 快去生成报告发群里吧</div>
     </div>
 
-    <div class="foot">主持人用「📣 投影这首」切歌 · 手机自动定位当前曲</div>
+    <div class="foot">支持工作台投影或 B 站切 P 自动同步 · 手机自动定位当前曲</div>
   </div>
 </template>
 

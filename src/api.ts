@@ -2,6 +2,7 @@ import { authHeaders } from './auth'
 import type {
   AiConfigInfo,
   AiReview,
+  BiliSyncStatus,
   Config,
   JoinInfo,
   JoinResult,
@@ -11,6 +12,7 @@ import type {
   NcmSong,
   PatchResult,
   Parsed,
+  PosterData,
   Session,
   SessionMeta,
   SessionOp,
@@ -87,6 +89,29 @@ export const api = {
   listSessions: () => req<SessionMeta[]>('/sessions'),
   getSession: (id: string) => req<Session>(`/sessions/${id}`),
   getSessionStats: (id: string) => req<LiveStats>(`/sessions/${id}/stats`),
+  getPosterData: (id: string) => req<PosterData>(`/sessions/${id}/poster-data`),
+  getBiliSyncStatus: (sessionId?: string) =>
+    req<BiliSyncStatus>(
+      `/bili-sync/status${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`
+    ),
+  biliSyncNow: (payload: { bvid?: string; page: number; cid?: number; sessionId?: string }) =>
+    req<{
+      matched: boolean
+      foundPart?: boolean
+      changed: boolean
+      sessionId?: string
+      page?: number
+      song?: string
+      stage?: StageState
+      rev?: number
+    }>('/bili-sync', { method: 'POST', body: JSON.stringify(payload) }),
+  biliUserscriptUrl: (downloadFile = false) =>
+    `/api/bili-sync.user.js${downloadFile ? '?download=1' : ''}`,
+  getBiliUserscriptText: async (): Promise<string> => {
+    const res = await fetch('/api/bili-sync.user.js', { headers: authHeaders('/bili-sync.user.js') })
+    if (!res.ok) throw new ApiError(res.status, `获取同步脚本失败（${res.status}）`)
+    return res.text()
+  },
   /** 期名 / 本场成员 / 房间口令 / 本期设置快照（只改元信息与配置，不碰分数） */
   updateSessionMeta: (
     id: string,

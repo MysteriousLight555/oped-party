@@ -111,6 +111,8 @@ export interface StageState {
   blind: boolean
   /** 是否已揭晓 */
   revealed: boolean
+  /** 切歌来源：host = 工作台手动/步进；bili = B站油猴自动同步 */
+  source?: 'host' | 'bili'
   updatedAt?: string | null
 }
 
@@ -270,4 +272,69 @@ export interface LiveStats {
     ratedCount: number
     favCount: number
   }>
+}
+
+export interface BiliSyncRecord {
+  at: string
+  sessionId: string
+  sessionName: string
+  bvid: string
+  page: number
+  cid: number
+  song: string
+}
+
+export interface BiliSyncStatus {
+  session: BiliSyncRecord | null
+  latest: BiliSyncRecord | null
+}
+
+export interface PosterRankRow extends LiveStatsRow {
+  refAvg: number | null
+  tags: string[]
+  comment: string
+}
+
+export interface PosterHotRow extends PosterRankRow {
+  details: Array<{
+    person: string
+    score: number
+    div: number | null
+    tags: string[]
+    comment: string
+  }>
+}
+
+export interface PosterData {
+  session: {
+    id: string
+    name: string
+    bvid: string
+    videoTitle: string
+    createdAt: string
+    done: boolean
+  }
+  summary: {
+    members: string[]
+    memberCount: number
+    totalActive: number
+    votedCount: number
+    completeCount: number
+    hotLine: number
+    scoreMin: number
+    scoreMax: number
+  }
+  ranked: PosterRankRow[]
+  controversial: PosterHotRow[]
+  premiums: PosterRankRow[]
+  penalties: PosterRankRow[]
+  tagStats: Array<{ name: string; count: number }>
+  personStats: Array<{
+    person: string
+    avgGiven: number | null
+    ratedCount: number
+    favCount: number
+    topSong: { song: string; score: number | null } | null
+  }>
+  aiReview: AiReview | null
 }

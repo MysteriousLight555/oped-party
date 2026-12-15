@@ -49,6 +49,9 @@
             <el-dropdown-item @click="preview(api.sessionReport(session.id, 'html', true))">
               预览排行榜
             </el-dropdown-item>
+            <el-dropdown-item @click="posterOpen = true">
+              🖼 战报长图（发群）
+            </el-dropdown-item>
             <el-dropdown-item divided @click="prefetchLyrics" :disabled="lyricPrefetching">
               📄 预取歌词（报告附歌词本）
             </el-dropdown-item>
@@ -85,6 +88,9 @@
               @click="syncParts"
             >
               🔄 同步分P（拉取更新）
+            </el-dropdown-item>
+            <el-dropdown-item :divided="!session.bvid" @click="biliSyncOpen = true">
+              🔗 B站自动切歌{{ biliSyncActive ? '（已联动）' : '' }}
             </el-dropdown-item>
             <el-dropdown-item divided :disabled="aiParseLoading" @click="aiParse">
               🤖 AI 识别标题{{ weakParsedCount ? `（${weakParsedCount} 首待补）` : '' }}
@@ -198,6 +204,16 @@
           <div class="sh-actions">
             <el-button size="small" :disabled="!session.bvid" @click="openBili" title="在同一 B 站标签页打开当前分 P">
               B站 ↗
+            </el-button>
+            <el-button
+              v-if="session.bvid"
+              size="small"
+              :type="biliSyncActive ? 'success' : undefined"
+              :plain="biliSyncActive"
+              @click="biliSyncOpen = true"
+              :title="biliSyncTooltip"
+            >
+              <span v-if="biliSyncActive" class="bili-dot"></span>🔗 {{ biliSyncActive ? '已联动' : '联动' }}
             </el-button>
             <el-button size="small" @click="openEdit">修正信息</el-button>
             <el-button
@@ -594,6 +610,16 @@
           <span>已评齐 <b>{{ liveStats.completeCount }}</b>/{{ liveStats.totalActive }}</span>
           <span>有分 <b>{{ liveStats.votedCount }}</b> 首</span>
           <span>争议线 <b>{{ liveStats.hotLine }}</b></span>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            class="ls-poster-btn"
+            :disabled="!liveStats.rankedTop.length"
+            @click="openPosterFromDrawer"
+          >
+            🖼 战报长图
+          </el-button>
         </div>
 
         <div v-if="liveStats.personStats.length" class="ls-block">
@@ -666,6 +692,23 @@
       v-model="inviteOpen"
       :session="session"
       @changed="onInviteChanged"
+    />
+
+    <PosterDialog
+      v-model="posterOpen"
+      :session-id="sessionId"
+      :before-fetch="doSave"
+    />
+
+    <BiliSyncDialog
+      v-model="biliSyncOpen"
+      :session-id="sessionId"
+      :bvid="session.bvid || ''"
+      :current-page="part?.page ?? null"
+      :current-cid="part?.cid || 0"
+      v-model:follow-bili="followBiliSync"
+      :last-sync="biliSyncRecord"
+      @synced="r => (biliSyncRecord = r)"
     />
 
     <!-- 悬浮面板内容：平时隐藏，开 PiP 时整个节点搬进置顶窗（只用原生控件，避免组件库弹层跨文档问题） -->
@@ -745,10 +788,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, download, ApiError } from '../api'
 import InviteDialog from '../components/InviteDialog.vue'
+import PosterDialog from '../components/PosterDialog.vue'
+import BiliSyncDialog from '../components/BiliSyncDialog.vue'
 import { applySessionOps, cloneData, diffSession, sessionSnapshotsEqual } from '../session-sync'
 import { subscribeSession } from '../session-events'
 import { sessionConfig } from '../sessionConfig'
-import type { Config, LiveStats, NcmSong, Part, Session, StageState } from '../types'
+import type { BiliSyncRecord, Config, LiveStats, NcmSong, Part, Session, StageState } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -785,6 +830,76 @@ watch(autoStage, v => {
 })
 const blindMask = ref(false)
 const peekedPersons = ref<Record<string, boolean>>({})
+const posterOpen = ref(false)
+const biliSyncOpen = ref(false)
+const biliSyncRecord = ref<BiliSyncRecord | null>(null)
+const followBiliSync = ref(
+  (() => {
+    try {
+      return localStorage.getItem('oped-follow-bili') !== '0'
+    } catch {
+      return true
+    }
+  })()
+)
+watch(followBiliSync, v => {
+  try {
+    localStorage.setItem('oped-follow-bili', v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+})
+const biliSyncActive = computed(() => {
+  const at = biliSyncRecord.value?.at
+  if (!at) return false
+  return Date.now() - new Date(at).getTime() < 20 * 60 * 1000
+})
+const biliSyncTooltip = computed(() => {
+  const r = biliSyncRecord.value
+  if (r && biliSyncActive.value) {
+    return `B站已联动（最近同步 P${r.page} · ${new Date(r.at).toLocaleTimeString('zh-CN')}），点击配置`
+  }
+  return '配置 B 站切 P 自动同步（B站自动连播下一P时，工作台/悬浮窗/大屏/手机自动切歌）'
+})
+let lastHandledBiliStamp = ''
+
+function applyBiliFollow(stage: StageState | null | undefined) {
+  if (!stage || stage.source !== 'bili' || typeof stage.currentPage !== 'number') return
+  const s = session.value
+  if (!s) return
+  const targetIdx = s.parts.findIndex(p => p.page === stage.currentPage)
+  const targetPart = targetIdx >= 0 ? s.parts[targetIdx] : null
+  const stamp = `${stage.currentPage}@${stage.updatedAt || ''}`
+  if (targetPart) {
+    biliSyncRecord.value = {
+      at: stage.updatedAt || new Date().toISOString(),
+      sessionId: s.id,
+      sessionName: s.name,
+      bvid: s.bvid || '',
+      page: targetPart.page,
+      cid: targetPart.cid || 0,
+      song: targetPart.parsed?.song || targetPart.title
+    }
+  }
+  if (!followBiliSync.value || targetIdx < 0 || stamp === lastHandledBiliStamp) return
+  lastHandledBiliStamp = stamp
+  if (targetIdx === currentIndex.value) return
+  // 如果光标正停在上一首输入框，温和触发 blur 让 clampCell 落盘，再安全切到新曲（diffSession 按 page 追踪，不丢上一首未保存分）
+  const ae = document.activeElement
+  if (ae instanceof HTMLElement && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) {
+    ae.blur()
+  }
+  const pipAe = pipWin && !pipWin.closed ? pipWin.document.activeElement : null
+  if (pipAe instanceof HTMLElement && (pipAe.tagName === 'INPUT' || pipAe.tagName === 'TEXTAREA')) {
+    pipAe.blur()
+  }
+  currentIndex.value = targetIdx
+}
+
+function openPosterFromDrawer() {
+  liveStatsOpen.value = false
+  posterOpen.value = true
+}
 watch(currentIndex, () => {
   peekedPersons.value = {}
   void scrollActiveListItem()
@@ -835,6 +950,14 @@ onMounted(async () => {
   currentIndex.value = firstTodo >= 0 ? firstTodo : 0
   await nextTick()
   ready = true
+  void api
+    .getBiliSyncStatus(sessionId)
+    .then(r => {
+      if (r.session) biliSyncRecord.value = r.session
+    })
+    .catch(() => {
+      /* 忽略 */
+    })
   if (route.query.invite === '1') {
     inviteOpen.value = true
     router.replace({ path: route.path, query: {} })
@@ -847,6 +970,7 @@ function normalize(s: Session, c: Config) {
     currentPage: typeof s.stage?.currentPage === 'number' ? s.stage.currentPage : null,
     blind: Boolean(s.stage?.blind),
     revealed: Boolean(s.stage?.revealed),
+    source: s.stage?.source === 'bili' ? 'bili' : 'host',
     updatedAt: s.stage?.updatedAt ?? null
   }
   for (const p of s.parts) {
@@ -1779,6 +1903,7 @@ async function refreshSilently(opts: { forceParts?: boolean } = {}) {
     }
     await nextTick()
     ready = true
+    applyBiliFollow(remote.stage)
     if (pending.length && saveStatus.value !== 'error') scheduleSave()
   } catch {
     /* 忽略瞬时错误 */
@@ -1807,6 +1932,10 @@ onMounted(() => {
     sessionId,
     onUpdate: payload => {
       if (payload.rev <= baseRev) return
+      // B站切P自动同步：先跟随切到目标曲（含悬浮窗与左侧滚动），不让输入框聚焦挡住自动切歌
+      if (payload.stage?.source === 'bili') {
+        applyBiliFollow(payload.stage)
+      }
       // 即便正在输入，也先通过 ready 闸门无干扰同步 stage/done 元信息，完整数据待失焦或保存后拉取
       if ((saveStatus.value === 'saving' || saving || isInputFocused()) && session.value && payload.stage) {
         ready = false
@@ -2986,5 +3115,17 @@ function fmtDur(sec: number) {
 }
 .ls-fire {
   margin-left: 4px;
+}
+.ls-poster-btn {
+  margin-left: auto;
+}
+.bili-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  margin-right: 5px;
+  vertical-align: middle;
 }
 </style>

@@ -504,6 +504,7 @@ function normalize(s: Session, c: Config) {
     currentPage: typeof s.stage?.currentPage === 'number' ? s.stage.currentPage : null,
     blind: Boolean(s.stage?.blind),
     revealed: Boolean(s.stage?.revealed),
+    source: s.stage?.source === 'bili' ? 'bili' : 'host',
     updatedAt: s.stage?.updatedAt ?? null
   }
   for (const p of s.parts) {
