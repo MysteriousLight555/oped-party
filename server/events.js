@@ -28,6 +28,7 @@ function metaOf(session, kind = 'update') {
             typeof session.stage.currentPage === 'number' ? session.stage.currentPage : null,
           blind: Boolean(session.stage.blind),
           revealed: Boolean(session.stage.revealed),
+          source: session.stage.source || 'host',
           updatedAt: session.stage.updatedAt || null
         }
       : null,

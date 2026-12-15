@@ -127,6 +127,7 @@ export function stageOf(session) {
     currentPage: page,
     blind: st.blind === true,
     revealed: st.revealed === true,
+    source: st.source === 'bili' ? 'bili' : 'host',
     updatedAt: st.updatedAt || null
   }
 }

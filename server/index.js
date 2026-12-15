@@ -439,6 +439,93 @@ app.get('/api/sessions/:id/stats', hostOnly, (req, res) => {
   })
 })
 
+/** 战报长图（PNG 海报）结构化数据源：复用后端 sessionStats，避免前端口径漂移 */
+app.get('/api/sessions/:id/poster-data', hostOnly, (req, res) => {
+  const config = loadConfig()
+  const s = loadParty(req, res, config)
+  if (!s) return
+  const effCfg = sessionConfig(s, config)
+  const st = sessionStats(s, effCfg)
+  const mapRank = r => ({
+    page: r.part.page,
+    song: r.part.parsed?.song || r.part.title,
+    artist: r.part.parsed?.artist || '',
+    anime: r.part.parsed?.anime || '',
+    kind: r.part.parsed?.kind || '',
+    avg: r.avg,
+    refAvg: r.refAvg,
+    div: r.div,
+    std: r.std,
+    hot: r.hot,
+    favCount: r.favCount,
+    voters: r.voters.length,
+    scores: r.part.scores || {},
+    tags: r.part.tags || [],
+    comment: r.part.comment || ''
+  })
+  const mapHot = r => ({
+    ...mapRank(r),
+    details: Object.entries(r.persons || {})
+      .filter(([, x]) => typeof x.score === 'number')
+      .sort((a, b) => b[1].score - a[1].score)
+      .map(([person, x]) => ({
+        person,
+        score: x.score,
+        div: x.div,
+        tags: x.tags || [],
+        comment: x.comment || ''
+      }))
+  })
+  const latestAi = Array.isArray(s.aiReviews) && s.aiReviews.length ? s.aiReviews[0] : null
+  ok(res).json({
+    session: {
+      id: s.id,
+      name: s.name,
+      bvid: s.bvid || '',
+      videoTitle: s.videoTitle || '',
+      createdAt: s.createdAt,
+      done: Boolean(s.done)
+    },
+    summary: {
+      members: st.persons,
+      memberCount: st.persons.length,
+      totalActive: st.totalActive,
+      votedCount: st.votedCount,
+      completeCount: st.completeCount,
+      hotLine: st.hotLine,
+      scoreMin: effCfg.scoreMin ?? 1,
+      scoreMax: effCfg.scoreMax ?? 10
+    },
+    ranked: st.ranked.slice(0, 20).map(mapRank),
+    controversial: st.controversial.slice(0, 4).map(mapHot),
+    premiums: st.premiums.slice(0, 3).map(mapRank),
+    penalties: st.penalties.slice(0, 3).map(mapRank),
+    tagStats: st.tagStats.slice(0, 10),
+    personStats: st.personTops.map(pt => {
+      const favRow = pt.top[0]
+      return {
+        person: pt.person,
+        avgGiven: pt.avgGiven,
+        ratedCount: st.ranked.filter(r => typeof r.part.scores?.[pt.person] === 'number').length,
+        favCount: st.ranked.filter(r => (r.part.favorites || []).includes(pt.person)).length,
+        topSong: favRow
+          ? {
+              song: favRow.part.parsed?.song || favRow.part.title,
+              score: favRow.part.scores?.[pt.person] ?? null
+            }
+          : null
+      }
+    }),
+    aiReview: latestAi
+      ? {
+          text: latestAi.text,
+          model: latestAi.model,
+          createdAt: latestAi.createdAt
+        }
+      : null
+  })
+})
+
 /** 字段级合并写入：工作台自动保存走这里，只提交"我改过的格子"，不会整期回写 */
 app.put(
   '/api/sessions/:id/patch',
@@ -658,11 +745,256 @@ app.put(
       s.stage.blind = blind
     }
     if (body.revealed !== undefined) s.stage.revealed = Boolean(body.revealed)
+    s.stage.source = 'host'
     s.stage.updatedAt = new Date().toISOString()
     persistSession(s, 'stage', { immediate: true })
     ok(res).json({ stage: s.stage, rev: s.rev })
   })
 )
+
+// ---------- B 站播放器自动切歌联动（油猴脚本 -> 本机服务 -> SSE 广播三端） ----------
+const biliSyncBySession = new Map()
+let lastBiliSync = null
+
+function setBiliCors(req, res) {
+  const origin = String(req.headers.origin || '')
+  if (origin === 'https://www.bilibili.com' || origin === 'https://bilibili.com') {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Host-Key')
+    res.setHeader('Access-Control-Allow-Private-Network', 'true')
+  }
+}
+
+app.options('/api/bili-sync', (req, res) => {
+  setBiliCors(req, res)
+  res.status(204).end()
+})
+
+app.post(
+  '/api/bili-sync',
+  (req, res, next) => {
+    setBiliCors(req, res)
+    next()
+  },
+  hostOnly,
+  wrap((req, res) => {
+    const config = loadConfig()
+    const body = req.body || {}
+    const rawBvid = String(body.bvid || '').trim()
+    const bvidMatch = rawBvid.match(/BV[0-9A-Za-z]+/i)
+    const bvid = bvidMatch ? bvidMatch[0] : ''
+    const pageNum = Number(body.page)
+    const cidNum = Number(body.cid) || 0
+    const explicitId = String(body.sessionId || '').trim()
+
+    let target = null
+    if (explicitId) {
+      const s = getSession(explicitId)
+      if (s) target = normalizeSession(s, config)
+    } else if (bvid) {
+      const all = listSessions().filter(
+        s => s.bvid && s.bvid.toLowerCase() === bvid.toLowerCase()
+      )
+      // 优先匹配进行中的最近一期，全结束时回退最近一期
+      const picked = all.find(s => !s.done) || all[0] || null
+      if (picked) target = normalizeSession(picked, config)
+    }
+
+    if (!target) {
+      return ok(res).json({ matched: false, changed: false })
+    }
+
+    const part =
+      (cidNum > 0 ? target.parts.find(p => p.cid === cidNum) : null) ||
+      (Number.isInteger(pageNum) && pageNum > 0 ? target.parts.find(p => p.page === pageNum) : null)
+    if (!part) {
+      return ok(res).json({
+        matched: true,
+        foundPart: false,
+        changed: false,
+        sessionId: target.id,
+        sessionName: target.name
+      })
+    }
+
+    const song = part.parsed?.song || part.title
+    const record = {
+      at: new Date().toISOString(),
+      sessionId: target.id,
+      sessionName: target.name,
+      bvid: target.bvid || bvid,
+      page: part.page,
+      cid: part.cid || 0,
+      song
+    }
+    biliSyncBySession.set(target.id, record)
+    lastBiliSync = record
+
+    if (target.stage.currentPage === part.page) {
+      return ok(res).json({
+        matched: true,
+        foundPart: true,
+        changed: false,
+        sessionId: target.id,
+        sessionName: target.name,
+        page: part.page,
+        song,
+        stage: target.stage,
+        rev: target.rev
+      })
+    }
+
+    if (target.stage.blind) target.stage.revealed = false
+    target.stage.currentPage = part.page
+    target.stage.source = 'bili'
+    target.stage.updatedAt = record.at
+    persistSession(target, 'bili-sync', { immediate: true })
+
+    ok(res).json({
+      matched: true,
+      foundPart: true,
+      changed: true,
+      sessionId: target.id,
+      sessionName: target.name,
+      page: part.page,
+      song,
+      stage: target.stage,
+      rev: target.rev
+    })
+  })
+)
+
+app.get('/api/bili-sync/status', hostOnly, (req, res) => {
+  const sid = String(req.query.sessionId || '').trim()
+  ok(res).json({
+    session: sid ? biliSyncBySession.get(sid) || null : null,
+    latest: lastBiliSync
+  })
+})
+
+function buildBiliUserscript(apiBase) {
+  return `// ==UserScript==
+// @name         OP/ED 鉴赏会 · B站切P自动同步
+// @namespace    https://github.com/MysteriousLight555/oped-party
+// @version      1.0.0
+// @description  在 B 站播放合集视频切分P或自动连播下一P时，自动同步本机 OP/ED 鉴赏会的工作台、大屏与手机打分页
+// @match        https://www.bilibili.com/video/*
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @connect      localhost
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict'
+  const API_URL = ${JSON.stringify(`${apiBase}/api/bili-sync`)}
+  let lastKey = ''
+  let toastEl = null
+  let toastTimer = 0
+
+  function showToast(text) {
+    if (!toastEl) {
+      toastEl = document.createElement('div')
+      toastEl.style.cssText =
+        'position:fixed;right:20px;bottom:24px;z-index:2147483647;padding:8px 14px;border-radius:999px;' +
+        'background:rgba(24,25,28,0.88);color:#fff;font:600 13px/1.4 -apple-system,"Microsoft YaHei",sans-serif;' +
+        'box-shadow:0 6px 20px rgba(0,0,0,0.28);backdrop-filter:blur(6px);pointer-events:none;' +
+        'transition:opacity .25s ease;opacity:0'
+      document.body.appendChild(toastEl)
+    }
+    toastEl.textContent = text
+    toastEl.style.opacity = '1'
+    clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => {
+      if (toastEl) toastEl.style.opacity = '0'
+    }, 2200)
+  }
+
+  function currentBvid() {
+    const m = location.pathname.match(/\\/video\\/(BV[0-9A-Za-z]+)/i)
+    return m ? m[1] : ''
+  }
+
+  function currentPageAndCid() {
+    const params = new URLSearchParams(location.search)
+    const pParam = Number(params.get('p'))
+    let page = Number.isInteger(pParam) && pParam > 0 ? pParam : 0
+    if (!page) {
+      const active = document.querySelector(
+        '.pod-item.active .page-num, .list-box li.on .page-num, .video-pod__item.active .page-num'
+      )
+      const m = active?.textContent?.match(/P?(\\d+)/i)
+      if (m) page = Number(m[1])
+    }
+    let cid = 0
+    try {
+      const st = window.__INITIAL_STATE__
+      if (!page && st && Number(st.p) > 0) page = Number(st.p)
+      const pages = st?.videoData?.pages
+      if (Array.isArray(pages) && page > 0) {
+        const hit = pages.find(item => Number(item.page) === page)
+        if (hit && Number(hit.cid) > 0) cid = Number(hit.cid)
+      }
+    } catch {}
+    return { page: page || 1, cid }
+  }
+
+  function syncNow(force) {
+    const bvid = currentBvid()
+    if (!bvid) return
+    const { page, cid } = currentPageAndCid()
+    const key = bvid.toLowerCase() + '#' + page + '#' + cid
+    if (!force && key === lastKey) return
+    lastKey = key
+    GM_xmlhttpRequest({
+      method: 'POST',
+      url: API_URL,
+      headers: { 'Content-Type': 'application/json' },
+      data: JSON.stringify({ bvid, page, cid }),
+      timeout: 3000,
+      onload(res) {
+        if (res.status !== 200) return
+        try {
+          const data = JSON.parse(res.responseText)
+          if (data.matched && data.changed) {
+            showToast('🎵 鉴赏会已同步 P' + data.page + (data.song ? ' · ' + data.song : ''))
+          }
+        } catch {}
+      }
+    })
+  }
+
+  const rawPush = history.pushState
+  const rawReplace = history.replaceState
+  history.pushState = function () {
+    const r = rawPush.apply(this, arguments)
+    setTimeout(() => syncNow(false), 120)
+    return r
+  }
+  history.replaceState = function () {
+    const r = rawReplace.apply(this, arguments)
+    setTimeout(() => syncNow(false), 120)
+    return r
+  }
+  window.addEventListener('popstate', () => setTimeout(() => syncNow(false), 120))
+  window.addEventListener('hashchange', () => setTimeout(() => syncNow(false), 120))
+  setInterval(() => syncNow(false), 800)
+  setTimeout(() => syncNow(true), 600)
+})()
+`
+}
+
+app.get('/api/bili-sync.user.js', hostOnly, (req, res) => {
+  const apiBase = `http://127.0.0.1:${PORT}`
+  const script = buildBiliUserscript(apiBase)
+  res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', 'attachment; filename="oped-party-bili-sync.user.js"')
+  }
+  res.send(script)
+})
 
 app.post(
   '/api/sessions/:id/finish',
